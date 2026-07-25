@@ -1,0 +1,186 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import polars as pl
+
+from omoikane.core.data_loader import (
+    ROW_ID_COLUMN,
+    count_distinct,
+    filter_by_path,
+    group_counts_window,
+    load_csv,
+    locate_row_id,
+    window_slice,
+)
+from omoikane.core.schema_mapping import ToolType
+
+SAMPLE_CSV = Path(__file__).parent.parent / "testdata" / "sample_mftecmd.csv"
+
+
+def test_load_csv_detects_mftecmd_schema() -> None:
+    timeline = load_csv(SAMPLE_CSV)
+    assert timeline.tool_type is ToolType.MFTECMD
+
+
+def test_load_csv_reports_correct_row_count() -> None:
+    timeline = load_csv(SAMPLE_CSV)
+    expected = sum(1 for _ in SAMPLE_CSV.open()) - 1  # minus header
+    assert timeline.row_count() == expected
+
+
+def test_load_csv_creates_parquet_cache() -> None:
+    timeline = load_csv(SAMPLE_CSV)
+    assert timeline.parquet_path.exists()
+    assert timeline.parquet_path.suffix == ".parquet"
+
+
+def test_load_csv_reuses_existing_cache(tmp_path: Path) -> None:
+    csv_copy = tmp_path / "sample.csv"
+    csv_copy.write_bytes(SAMPLE_CSV.read_bytes())
+
+    first = load_csv(csv_copy)
+    first_mtime = first.parquet_path.stat().st_mtime_ns
+
+    second = load_csv(csv_copy)
+
+    assert second.parquet_path == first.parquet_path
+    assert second.parquet_path.stat().st_mtime_ns == first_mtime
+
+
+def test_columns_exclude_row_id() -> None:
+    timeline = load_csv(SAMPLE_CSV)
+    assert ROW_ID_COLUMN not in timeline.columns
+    assert "FileName" in timeline.columns
+    assert "EntryNumber" in timeline.columns
+
+
+def test_window_returns_requested_length_and_offset() -> None:
+    timeline = load_csv(SAMPLE_CSV)
+    window = timeline.window(offset=10, length=5)
+    assert window.height == 5
+    assert window[ROW_ID_COLUMN].to_list() == [10, 11, 12, 13, 14]
+
+
+def test_window_near_end_is_truncated() -> None:
+    timeline = load_csv(SAMPLE_CSV)
+    total = timeline.row_count()
+    window = timeline.window(offset=total - 3, length=10)
+    assert window.height == 3
+
+
+def test_locate_row_id_finds_existing_row() -> None:
+    timeline = load_csv(SAMPLE_CSV)
+    assert locate_row_id(timeline.lazy_frame, 42) == 42
+
+
+def test_locate_row_id_returns_none_for_missing_row() -> None:
+    timeline = load_csv(SAMPLE_CSV)
+    assert locate_row_id(timeline.lazy_frame, 999_999) is None
+
+
+def test_locate_row_id_on_filtered_frame() -> None:
+    timeline = load_csv(SAMPLE_CSV)
+    filtered = timeline.lazy_frame.filter(pl.col("EntryNumber") > 100)
+    # Row _row_id=42 has EntryNumber=47 (5-offset), which is filtered out.
+    assert locate_row_id(filtered, 0) is None
+
+
+def test_count_distinct_matches_raw_csv() -> None:
+    import csv
+
+    timeline = load_csv(SAMPLE_CSV)
+    with SAMPLE_CSV.open() as f:
+        rows = list(csv.DictReader(f))
+    expected = len({r["Extension"] or None for r in rows})
+
+    assert count_distinct(timeline.lazy_frame, "Extension") == expected
+
+
+def test_group_counts_window_matches_raw_csv() -> None:
+    import csv
+    from collections import Counter
+
+    timeline = load_csv(SAMPLE_CSV)
+    with SAMPLE_CSV.open() as f:
+        rows = list(csv.DictReader(f))
+    # polars treats empty CSV fields as null, not empty string.
+    expected = Counter(r["Extension"] or None for r in rows)
+
+    groups = group_counts_window(timeline.lazy_frame, "Extension", offset=0, length=len(expected))
+    actual = {value: count for value, count in groups}
+
+    assert actual == dict(expected)
+    assert sum(count for _, count in groups) == 300
+
+
+def test_group_counts_window_respects_offset_and_length() -> None:
+    timeline = load_csv(SAMPLE_CSV)
+    total = count_distinct(timeline.lazy_frame, "Extension")
+
+    first_window = group_counts_window(timeline.lazy_frame, "Extension", offset=0, length=total)
+    partial_window = group_counts_window(timeline.lazy_frame, "Extension", offset=2, length=3)
+
+    assert partial_window == first_window[2:5]
+
+
+def test_filter_by_path_single_condition() -> None:
+    timeline = load_csv(SAMPLE_CSV)
+    filtered = filter_by_path(timeline.lazy_frame, [("Extension", "docx")])
+    window = window_slice(filtered, offset=0, length=5)
+    assert window.height == 5
+    assert set(window["Extension"].to_list()) == {"docx"}
+
+
+def test_filter_by_path_matches_null_value() -> None:
+    timeline = load_csv(SAMPLE_CSV)
+    filtered = filter_by_path(timeline.lazy_frame, [("Extension", None)])
+    window = window_slice(filtered, offset=0, length=3)
+    assert window.height == 3
+    assert window["Extension"].to_list() == [None, None, None]
+
+
+def test_filter_by_path_offset_within_group() -> None:
+    import csv
+
+    timeline = load_csv(SAMPLE_CSV)
+    with SAMPLE_CSV.open() as f:
+        docx_rows = [r for r in csv.DictReader(f) if r["Extension"] == "docx"]
+
+    filtered = filter_by_path(timeline.lazy_frame, [("Extension", "docx")])
+    window = window_slice(filtered, offset=2, length=3)
+    assert window["FileName"].to_list() == [r["FileName"] for r in docx_rows[2:5]]
+
+
+def test_filter_by_path_combines_multiple_conditions_with_and() -> None:
+    import csv
+
+    timeline = load_csv(SAMPLE_CSV)
+    with SAMPLE_CSV.open() as f:
+        expected = [
+            r["FileName"]
+            for r in csv.DictReader(f)
+            if r["Extension"] == "docx" and r["ParentPath"] == r"." + "\\Users\\alice\\Documents"
+        ]
+
+    filtered = filter_by_path(
+        timeline.lazy_frame, [("Extension", "docx"), ("ParentPath", r".\Users\alice\Documents")]
+    )
+    window = window_slice(filtered, offset=0, length=len(expected))
+    assert window.height == len(expected)
+    assert set(window["FileName"].to_list()) == set(expected)
+
+
+def test_filter_by_path_empty_path_returns_everything() -> None:
+    timeline = load_csv(SAMPLE_CSV)
+    filtered = filter_by_path(timeline.lazy_frame, [])
+    assert filtered.select(pl.len()).collect().item() == 300
+
+
+def test_row_id_matches_original_csv_order() -> None:
+    timeline = load_csv(SAMPLE_CSV)
+    window = timeline.window(offset=0, length=5)
+
+    raw_rows = pl.read_csv(SAMPLE_CSV).head(5)
+    assert window["FileName"].to_list() == raw_rows["FileName"].to_list()
+    assert window["EntryNumber"].to_list() == raw_rows["EntryNumber"].to_list()
