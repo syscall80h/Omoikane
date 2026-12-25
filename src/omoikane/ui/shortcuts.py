@@ -32,15 +32,9 @@ def _clear_filters_keep_selection(tree_view: QTreeView, filter_bar: FilterBar) -
     if not isinstance(model, TimelineModel):
         return
 
-    if model.is_grouped:
-        model.set_filters(FilterSet())
-        filter_bar.reset()
-        return
-
-    selection = tree_view.selectionModel()
-    selected_index = selection.currentIndex() if selection is not None else None
+    selected_index = tree_view.currentIndex()
     row_id = None
-    if selected_index is not None and selected_index.isValid():
+    if selected_index.isValid() and not model.is_grouped:
         row_id = model.data(selected_index, ROW_ID_ROLE)
 
     model.set_filters(FilterSet())
@@ -53,7 +47,6 @@ def _clear_filters_keep_selection(tree_view: QTreeView, filter_bar: FilterBar) -
     if new_row is None:
         return
 
-    column = selected_index.column() if selected_index.isValid() else 0
-    new_index = model.index(new_row, column)
+    new_index = model.index(new_row, selected_index.column())
     tree_view.setCurrentIndex(new_index)
     tree_view.scrollTo(new_index)

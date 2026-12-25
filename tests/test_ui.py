@@ -1,0 +1,185 @@
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from PySide6.QtCore import QMimeData, QPointF, Qt
+from PySide6.QtGui import QDropEvent
+from PySide6.QtWidgets import QMessageBox, QToolButton
+
+from omoikane.core.filters import FilterOperator
+from omoikane.ui.column_header import COLUMN_MIME_TYPE
+from omoikane.ui.main_window import MainWindow
+from omoikane.ui.shortcuts import _clear_filters_keep_selection
+from omoikane.ui.theme import DARK, LIGHT
+
+SAMPLE_CSV = Path(__file__).parent.parent / "testdata" / "sample_mftecmd.csv"
+DOCX_ROWS = 32
+
+
+@pytest.fixture
+def window(qapp) -> MainWindow:
+    window = MainWindow()
+    window.load_csv(str(SAMPLE_CSV))
+    return window
+
+
+def _select(combo, data) -> None:
+    combo.setCurrentIndex(combo.findData(data))
+
+
+def _add_filter(window: MainWindow, column: str, operator: FilterOperator, value: str) -> None:
+    bar = window.filter_bar
+    _select(bar._column_combo, column)
+    _select(bar._operator_combo, operator)
+    bar._text_value_edit.setText(value)
+    bar._add_column_filter()
+
+
+def test_loading_another_file_drops_the_previous_filters(window: MainWindow) -> None:
+    # Regression: with "Regex" checked, resetting the bar re-applied the old
+    # column filters to the new file while showing none.
+    window.filter_bar._global_regex_checkbox.setChecked(True)
+    _add_filter(window, "Extension", FilterOperator.EQUALS, "docx")
+    assert window._model().rowCount() == DOCX_ROWS
+
+    window.load_csv(str(SAMPLE_CSV))
+    assert window._model().rowCount() == 300
+
+
+def test_clear_filters_shortcut_clears_everything_and_keeps_selection(window: MainWindow) -> None:
+    window.filter_bar._global_regex_checkbox.setChecked(True)
+    _add_filter(window, "Extension", FilterOperator.EQUALS, "docx")
+    index = window._model().index(5, 0)
+    window.tree_view.setCurrentIndex(index)
+    entry_number = index.data()
+
+    _clear_filters_keep_selection(window.tree_view, window.filter_bar)
+
+    assert window._model().rowCount() == 300
+    assert window.tree_view.currentIndex().data() == entry_number
+
+
+def test_invalid_regex_is_reported_and_not_applied(window: MainWindow) -> None:
+    bar = window.filter_bar
+    _add_filter(window, "FileName", FilterOperator.REGEX, "(")
+    assert "unclosed group" in bar._error_label.text()
+    assert bar._column_filters == []
+
+    bar._global_edit.setText("(")
+    bar._global_regex_checkbox.setChecked(True)
+    assert "unclosed group" in bar._error_label.text()
+
+    # A pending invalid search must not get in the way of other filters.
+    _add_filter(window, "Extension", FilterOperator.EQUALS, "docx")
+    assert window._model().rowCount() == DOCX_ROWS
+
+
+def test_filter_chip_removes_its_filter(window: MainWindow) -> None:
+    _add_filter(window, "Extension", FilterOperator.EQUALS, "docx")
+    window.filter_bar._chips_layout.itemAt(0).widget().click()
+    assert window._model().rowCount() == 300
+    assert window.filter_bar._chips_layout.count() == 0
+
+
+def test_date_range_is_only_offered_on_date_columns(window: MainWindow) -> None:
+    bar = window.filter_bar
+    _select(bar._column_combo, "Created0x10")
+    _select(bar._operator_combo, FilterOperator.DATE_RANGE)
+    assert bar._current_operator() is FilterOperator.DATE_RANGE
+
+    _select(bar._column_combo, "EntryNumber")
+    assert bar._current_operator() is FilterOperator.CONTAINS
+
+
+def test_date_range_includes_the_whole_last_second(window: MainWindow) -> None:
+    # The first row was created at 2019-04-08 04:47:06.709570.
+    bar = window.filter_bar
+    _select(bar._column_combo, "Created0x10")
+    _select(bar._operator_combo, FilterOperator.DATE_RANGE)
+    for edit in (bar._date_start_edit, bar._date_end_edit):
+        edit.setDateTime(datetime(2019, 4, 8, 4, 47, 6))
+    bar._add_column_filter()
+    assert window._model().rowCount() == 1
+
+
+def test_regrouping_keeps_column_widths(window: MainWindow) -> None:
+    view, model = window.tree_view, window._model()
+    file_name = model._display_columns.index("FileName")
+    first_width = view.columnWidth(0)
+    view.setColumnWidth(file_name, 222)
+
+    window._on_grouping_requested("ParentPath")
+    assert view.columnWidth(model._display_columns.index("FileName")) == 222
+
+    window._on_grouping_level_removed("ParentPath")
+    assert not model.is_grouped
+    assert view.columnWidth(file_name) == 222
+    assert view.columnWidth(0) == first_width
+
+
+def test_dropping_a_header_groups_and_the_pill_button_ungroups(window: MainWindow) -> None:
+    mime_data = QMimeData()
+    mime_data.setData(COLUMN_MIME_TYPE, b"Extension")
+    position, action = QPointF(5, 5), Qt.DropAction.MoveAction
+    drop = QDropEvent(position, action, mime_data, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    window.group_box.dropEvent(drop)
+    assert window._model().group_columns == ["Extension"]
+
+    window.group_box.findChild(QToolButton).click()
+    assert not window._model().is_grouped
+    # Regression: the hint used to be recreated without ever being shown.
+    assert not window.group_box._placeholder.isHidden()
+
+
+def test_the_last_column_cannot_be_grouped_away(qapp, tmp_path: Path) -> None:
+    csv_path = tmp_path / "single.csv"
+    csv_path.write_text("Name\na\nb\n")
+    window = MainWindow()
+    window.load_csv(str(csv_path))
+    window._on_grouping_requested("Name")
+    assert window._model().columnCount() == 1
+
+
+def test_unreadable_csv_shows_an_error(qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    csv_path = tmp_path / "empty.csv"
+    csv_path.write_text("")
+    messages = []
+    monkeypatch.setattr("omoikane.ui.main_window.QFileDialog.getOpenFileName", lambda *args: (str(csv_path), ""))
+    monkeypatch.setattr(QMessageBox, "critical", lambda _parent, _title, text: messages.append(text))
+
+    window = MainWindow()
+    window._prompt_open_csv()
+
+    assert len(messages) == 1
+    assert "empty.csv" in messages[0]
+    assert window.view_stack.currentWidget() is window.empty_state
+    assert qapp.overrideCursor() is None
+
+
+def _contrast(first: str, second: str) -> float:
+    def luminance(color: str) -> float:
+        channels = [int(color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+        r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    lighter, darker = sorted((luminance(first), luminance(second)), reverse=True)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+@pytest.mark.parametrize("theme", [LIGHT, DARK], ids=["light", "dark"])
+def test_text_contrast_meets_wcag_aa(theme) -> None:
+    pairs = {
+        "text": (theme.text, [theme.shell, theme.surface, theme.stripe, theme.band, theme.selection]),
+        "muted": (theme.muted, [theme.shell, theme.surface, theme.band, theme.selection]),
+        "danger": (theme.danger, [theme.shell]),
+        "on_accent": (theme.on_accent, [theme.accent]),
+    }
+    failures = {
+        (name, background): round(_contrast(color, background), 2)
+        for name, (color, backgrounds) in pairs.items()
+        for background in backgrounds
+        if _contrast(color, background) < 4.5
+    }
+    assert failures == {}

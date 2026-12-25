@@ -11,18 +11,19 @@ the GroupBox.
 The GroupBox renders its levels as a cascading staircase (each level offset
 down and to the right of the previous one), matching Eric Zimmerman's
 Timeline Explorer's own group box, to read as a small tree of nesting
-levels rather than a flat list. Double-clicking a single pill removes just
-that grouping level; double-clicking empty space in the GroupBox clears
-grouping entirely.
+levels rather than a flat list. A pill's close button (or double-clicking the
+pill) removes just that grouping level; double-clicking empty space in the
+GroupBox clears grouping entirely.
 """
 
 from __future__ import annotations
 
 from PySide6.QtCore import QMimeData, QPoint, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QDrag, QFontMetrics, QPainter, QPixmap
-from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QHeaderView, QLabel, QSizePolicy, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QHeaderView, QLabel, QSizePolicy, QToolButton, QWidget
 
 from omoikane.models.timeline_model import friendly_column_name
+from omoikane.ui.theme import current_theme, icon
 
 COLUMN_MIME_TYPE = "application/x-omoikane-column"
 
@@ -39,10 +40,11 @@ def _column_drag_pixmap(text: str, font) -> QPixmap:
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setFont(font)
-    painter.setBrush(QColor(50, 50, 50, 235))
-    painter.setPen(QColor(120, 170, 255))
+    theme = current_theme()
+    painter.setBrush(QColor(theme.accent))
+    painter.setPen(QColor(theme.accent))
     painter.drawRoundedRect(QRect(0, 0, width - 1, height - 1), 5, 5)
-    painter.setPen(QColor(255, 255, 255))
+    painter.setPen(QColor(theme.on_accent))
     painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, text)
     painter.end()
     return pixmap
@@ -51,6 +53,7 @@ def _column_drag_pixmap(text: str, font) -> QPixmap:
 class DraggableHeaderView(QHeaderView):
     def __init__(self, orientation: Qt.Orientation = Qt.Orientation.Horizontal, parent: QWidget | None = None) -> None:
         super().__init__(orientation, parent)
+        self.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self._press_pos: QPoint | None = None
         self._press_section: int = -1
         self._dragging = False
@@ -106,21 +109,29 @@ class DraggableHeaderView(QHeaderView):
 
 
 class _GroupChip(QFrame):
-    """One pill in the group box, e.g. "Parent Path  ▲"."""
+    """One pill in the group box: column name, sort direction, remove button."""
 
     removeRequested = Signal(str)
 
     def __init__(self, column: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._column = column
-        self.setFrameShape(QFrame.Shape.StyledPanel)
+        self.setObjectName("groupChip")
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.setToolTip("Double-click to remove this grouping level")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(8, 3, 6, 3)
         layout.setSpacing(4)
         layout.addWidget(QLabel(friendly_column_name(column)))
-        layout.addWidget(QLabel("▲"))  # ascending sort indicator (grouping is always sorted ascending)
+        sort_label = QLabel()  # grouping is always sorted ascending
+        sort_label.setPixmap(icon("arrow-up").pixmap(12, 12))
+        sort_label.setToolTip("Sorted ascending")
+        layout.addWidget(sort_label)
+        remove_button = QToolButton()
+        remove_button.setIcon(icon("close"))
+        remove_button.setToolTip("Remove this grouping level")
+        remove_button.setAccessibleName(f"Remove grouping by {friendly_column_name(column)}")
+        remove_button.clicked.connect(lambda: self.removeRequested.emit(column))
+        layout.addWidget(remove_button)
 
     def mouseDoubleClickEvent(self, event) -> None:
         # Accepting (rather than leaving unhandled) stops this from also
@@ -140,27 +151,40 @@ class GroupBox(QWidget):
     groupingCleared = Signal()
 
     _PLACEHOLDER = "Drag a column header here to group by it"
-    _MARGIN = 6
-    _STEP_X = 20
-    _STEP_Y = 20
+    _MARGIN = 8
+    _STEP_X = 12
+    _STEP_Y = 14
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setObjectName("groupBox")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setAcceptDrops(True)
         self._grouped_columns: list[str] = []
         self._chips: list[QWidget] = []
         self._placeholder: QLabel | None = None
         self._render_chips()
 
+    def _set_drag_active(self, active: bool) -> None:
+        self.setProperty("dragActive", active)
+        # Dynamic properties are only re-read by the stylesheet on polish.
+        self.style().unpolish(self)
+        self.style().polish(self)
+
     def dragEnterEvent(self, event) -> None:
         if event.mimeData().hasFormat(COLUMN_MIME_TYPE):
+            self._set_drag_active(True)
             event.acceptProposedAction()
+
+    def dragLeaveEvent(self, event) -> None:
+        self._set_drag_active(False)
 
     def dragMoveEvent(self, event) -> None:
         if event.mimeData().hasFormat(COLUMN_MIME_TYPE):
             event.acceptProposedAction()
 
     def dropEvent(self, event) -> None:
+        self._set_drag_active(False)
         mime_data = event.mimeData()
         if not mime_data.hasFormat(COLUMN_MIME_TYPE):
             return
@@ -197,6 +221,7 @@ class GroupBox(QWidget):
             self._placeholder = QLabel(self._PLACEHOLDER, self)
             self._placeholder.move(self._MARGIN, self._MARGIN)
             self._placeholder.adjustSize()
+            self._placeholder.show()
             self.setMinimumHeight(self._placeholder.height() + self._MARGIN * 2)
             return
 
