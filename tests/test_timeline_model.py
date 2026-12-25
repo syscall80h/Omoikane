@@ -307,8 +307,7 @@ def test_two_level_grouping_second_level_lazy_until_expanded() -> None:
     assert docx_node_id not in model._group_child_counts
     assert docx_node_id not in model._group_windows
 
-    # rowCount() (the view checking whether to draw an expand arrow) must
-    # only need a cheap distinct-count query, not the actual sub-groups.
+    # rowCount() must not turn any sub-group into Python objects.
     model.rowCount(docx_index)
     assert docx_node_id in model._group_child_counts
     assert docx_node_id not in model._group_windows
@@ -423,18 +422,37 @@ def test_group_children_keep_their_identity_when_the_window_moves() -> None:
     assert before == after
 
 
-def test_has_children_does_not_count_groups() -> None:
-    model = _model()
-    model.set_grouping(["Extension", "ParentPath"])
-    group_index = model.index(0, 0)
-    assert model.hasChildren(group_index)
-    assert model._resolve_node_id(group_index) not in model._group_child_counts
-
-    leaf_index = model.index(0, 0, model.index(0, 0, group_index))
-    assert not model.hasChildren(leaf_index)
-
-
 def test_flat_index_rejects_out_of_range_rows() -> None:
     model = _model()
     assert not model.index(300, 0).isValid()
     assert not model.index(0, model.columnCount()).isValid()
+
+
+def test_scrolling_a_filtered_view_does_not_run_the_filter_again(monkeypatch) -> None:
+    # Regression: every window of a filtered view used to re-run the filter on
+    # the whole file, freezing the interface for seconds on a large one.
+    model = _model()
+    filters = FilterSet(global_text="alice")
+    model.set_filters(filters)
+    model.set_grouping(["Extension"])
+
+    def fail(*args):
+        raise AssertionError("filter evaluated again")
+
+    monkeypatch.setattr("omoikane.models.timeline_model.build_expression", fail)
+    monkeypatch.setattr("omoikane.models.timeline_model.matching_row_ids", fail)
+    group_index = model.index(0, 0)
+    assert "alice" in model.data(model.index(0, model._display_columns.index("ParentPath"), group_index))
+
+    model.clear_grouping()
+    last = model.index(model.rowCount() - 1, model._display_columns.index("ParentPath"))
+    assert "alice" in model.data(last)
+
+
+def test_locate_row_in_a_filtered_view() -> None:
+    model = _model()
+    model.set_filters(FilterSet(column_filters=[ColumnFilter("Extension", FilterOperator.EQUALS, "docx")]))
+    row_id = model.data(model.index(7, 0), ROW_ID_ROLE)
+    assert model.locate_row(row_id) == 7
+    model.set_filters(FilterSet(column_filters=[ColumnFilter("Extension", FilterOperator.EQUALS, "pdf")]))
+    assert model.locate_row(row_id) is None

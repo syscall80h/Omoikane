@@ -4,6 +4,10 @@ Large forensic CSVs (multi-million rows) are never materialized fully in
 memory. On first load a CSV is streamed once into a local Parquet cache
 file; every subsequent access (row count, windowed reads) is served from
 that Parquet file, on which random slices are cheap.
+
+The cache holds full copies of evidence, so it doesn't outlive its use: files
+not opened for CACHE_MAX_AGE_DAYS are deleted at startup, and clear_cache()
+deletes everything on demand.
 """
 
 from __future__ import annotations
@@ -11,7 +15,8 @@ from __future__ import annotations
 import csv
 import hashlib
 import os
-from collections.abc import Sequence
+import time
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -25,6 +30,10 @@ ROW_ID_COLUMN = "_row_id"
 # Parquet files written by an older version are not reused.
 _CACHE_VERSION = 2
 
+CACHE_MAX_AGE_DAYS = 7
+
+GROUP_COUNT_COLUMN = "_count"
+
 
 def _cache_dir() -> Path:
     if os.name == "nt":
@@ -33,7 +42,35 @@ def _cache_dir() -> Path:
         base = os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache"))
     cache_dir = Path(base) / "omoikane" / "parquet_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir.chmod(0o700)  # evidence: keep other users of the machine out
     return cache_dir
+
+
+def _delete_cache_files(paths: Iterable[Path]) -> list[Path]:
+    """Delete `paths` and return those that could not be."""
+    failed = []
+    for path in paths:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:  # typically: open in another window, on Windows
+            failed.append(path)
+    return failed
+
+
+def cache_size() -> int:
+    """Total size of the cached files, in bytes."""
+    return sum(path.stat().st_size for path in _cache_dir().iterdir())
+
+
+def clear_cache() -> list[Path]:
+    """Delete every cached file. Returns those that could not be deleted."""
+    return _delete_cache_files(_cache_dir().iterdir())
+
+
+def delete_expired_cache() -> None:
+    """Delete cached files that have not been opened for CACHE_MAX_AGE_DAYS."""
+    oldest_allowed = time.time() - CACHE_MAX_AGE_DAYS * 24 * 3600
+    _delete_cache_files(path for path in _cache_dir().iterdir() if path.stat().st_atime < oldest_allowed)
 
 
 def _cache_path_for(csv_path: Path) -> Path:
@@ -52,6 +89,9 @@ def _read_headers(csv_path: Path) -> list[str]:
 def _ensure_parquet_cache(csv_path: Path, tool_type: ToolType) -> Path:
     parquet_path = _cache_path_for(csv_path)
     if parquet_path.exists():
+        # Record the access explicitly, as many systems don't: it is what
+        # delete_expired_cache() goes by.
+        os.utime(parquet_path, ns=(time.time_ns(), parquet_path.stat().st_mtime_ns))
         return parquet_path
 
     # No type inference: columns without an explicit dtype stay text. Inferring
@@ -74,53 +114,34 @@ def _ensure_parquet_cache(csv_path: Path, tool_type: ToolType) -> Path:
 def window_slice(lazy_frame: pl.LazyFrame, offset: int, length: int) -> pl.DataFrame:
     """Return `length` rows starting at `offset` from an already-ordered LazyFrame.
 
-    Used both for the raw (unfiltered) timeline and for a filtered view built
-    by the model: in both cases the input LazyFrame is expected to already be
-    in the desired row order, so this is a cheap slice, never a sort.
+    Cheap on a plain Parquet scan only. Slicing a filtered LazyFrame would run
+    the filter again for every window: use rows_by_id() for that.
     """
     return lazy_frame.slice(offset, length).collect()
 
 
-def locate_row_id(lazy_frame: pl.LazyFrame, row_id: int) -> int | None:
-    """Return the position of the row carrying `row_id` in `lazy_frame`, or None."""
-    result = (
-        lazy_frame.with_row_index("_position")
-        .filter(pl.col(ROW_ID_COLUMN) == row_id)
-        .select("_position")
-        .collect()
-    )
-    return result.item() if result.height else None
+def matching_row_ids(lazy_frame: pl.LazyFrame, expr: pl.Expr) -> pl.Series:
+    """Row ids of the rows matching `expr`, in order (4 bytes per match)."""
+    return lazy_frame.filter(expr).select(ROW_ID_COLUMN).collect()[ROW_ID_COLUMN]
 
 
-_GROUP_COUNT_COLUMN = "_count"
+def rows_by_id(lazy_frame: pl.LazyFrame, row_ids: pl.Series) -> pl.DataFrame:
+    """Fetch the rows carrying `row_ids` (ascending), and nothing else."""
+    if row_ids.is_empty():
+        return lazy_frame.head(0).collect()
+    row_id = pl.col(ROW_ID_COLUMN)
+    # The bounds are redundant, but let Polars skip whole Parquet row groups.
+    in_range = row_id.is_between(row_ids[0], row_ids[-1])
+    return lazy_frame.filter(in_range & row_id.is_in(row_ids.implode())).collect()
 
 
-def count_distinct(lazy_frame: pl.LazyFrame, column: str) -> int:
-    """Number of distinct values of `column`, without materializing any of them.
+def group_counts(lazy_frame: pl.LazyFrame, column: str) -> pl.DataFrame:
+    """Each distinct value of `column` with its number of rows, sorted by value.
 
-    Used to answer "how many top-level rows does this group have" (for
-    rowCount) without pulling every group value into Python - important when
-    the grouped column has high cardinality.
+    Stays in Polars' native memory: even with millions of distinct values,
+    callers should only convert the slice they display to Python objects.
     """
-    return lazy_frame.select(pl.col(column).n_unique()).collect().item()
-
-
-def group_counts_window(lazy_frame: pl.LazyFrame, column: str, offset: int, length: int) -> list[tuple[object, int]]:
-    """A window of `length` distinct (value, count) pairs for `column`, sorted by value.
-
-    Grouping still requires one full pass over `lazy_frame` to compute every
-    group's count (Polars does this internally, in native code), but only the
-    requested window is ever converted to Python objects - a column with
-    millions of distinct values doesn't mean millions of Python objects.
-    """
-    counts = (
-        lazy_frame.group_by(column)
-        .agg(pl.len().alias(_GROUP_COUNT_COLUMN))
-        .sort(column)
-        .slice(offset, length)
-        .collect()
-    )
-    return list(zip(counts[column].to_list(), counts[_GROUP_COUNT_COLUMN].to_list()))
+    return lazy_frame.group_by(column).agg(pl.len().alias(GROUP_COUNT_COLUMN)).sort(column).collect()
 
 
 def filter_by_path(lazy_frame: pl.LazyFrame, path: Sequence[tuple[str, object]]) -> pl.LazyFrame:

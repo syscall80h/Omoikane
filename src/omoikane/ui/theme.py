@@ -122,14 +122,12 @@ QFrame#groupChip { background: $band; border: 1px solid $border; border-radius: 
 QFrame#groupChip QToolButton { border: none; border-radius: 4px; padding: 1px; }
 QFrame#groupChip QToolButton:hover, QFrame#groupChip QToolButton:focus { background: $selection; }
 
-QTreeView {
+QTableView {
     background: $surface; alternate-background-color: $stripe; color: $text;
     border: 1px solid $border; border-radius: 6px; outline: none;
 }
-QTreeView::item { height: 26px; padding: 0 8px; border: none; }
-QTreeView::item:selected, QTreeView::branch:selected { background: $selection; color: $text; }
-QTreeView::branch:has-children:closed { image: url("$icons/chevron-right.svg"); }
-QTreeView::branch:has-children:open { image: url("$icons/chevron-down.svg"); }
+QTableView::item { padding: 0 8px; border: none; }
+QTableView::item:selected { background: $selection; color: $text; }
 QHeaderView { background: $shell; border: none; }
 QHeaderView::section {
     background: $shell; color: $muted; font-weight: 600; padding: 0 11px; min-height: 30px;

@@ -6,6 +6,7 @@ import sys
 
 from PySide6.QtWidgets import QApplication
 
+from omoikane.core.data_loader import delete_expired_cache
 from omoikane.ui.main_window import MainWindow
 from omoikane.ui.theme import apply_theme
 
@@ -13,6 +14,7 @@ from omoikane.ui.theme import apply_theme
 def main() -> None:
     app = QApplication(sys.argv)
     apply_theme(app)
+    delete_expired_cache()
     window = MainWindow()
     window.resize(1200, 800)
     window.show()

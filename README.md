@@ -4,10 +4,11 @@ A desktop viewer for forensic timelines. Open a CSV exported by
 [MFTECmd](https://github.com/EricZimmerman/MFTECmd), then filter it and group it
 by any column to find what matters.
 
-Omoikane is inspired by Eric Zimmerman's Timeline Explorer. It is written in
+Omoikane is inspired by Eric Zimmerman's Timeline Explorer and aims to go further,
+starting with file size: a 10-million-row, 4 GB CSV takes about 12 seconds to open
+the first time, then opens instantly and scrolls smoothly. It is written in
 Python with [Qt](https://doc.qt.io/qtforpython-6/) for the interface and
-[Polars](https://pola.rs) for the queries, and is meant for files too large to
-hold in memory.
+[Polars](https://pola.rs) for the queries.
 
 ## Getting started
 
@@ -45,6 +46,8 @@ no look-around or backreferences.
 
 Drag a column header to the box above the grid to group by that column. Drag more
 headers to nest further levels, for example by extension and then by parent path.
+Click a group's arrow or double-click it to open it, or use the Left and Right keys.
+
 Remove a level with its close button, or double-click the empty part of the box to
 remove them all.
 
@@ -60,8 +63,14 @@ remove them all.
 The original CSV is only read, never modified.
 
 The first time you open a file, Omoikane converts it to a Parquet copy, which it
-reuses until the CSV is moved or changed. **These copies contain the full data and
-are never deleted automatically.** Delete the folder when you close a case:
+reuses until the CSV is moved or changed. **These copies contain the full data.**
+They are readable only by your user account on Linux and macOS, and:
+
+- a copy not opened for 7 days is deleted the next time Omoikane starts;
+- **File → Delete Cached Copies...** deletes all of them immediately, for example
+  when you close a case. This is a normal deletion, not a secure wipe.
+
+They are stored here:
 
 | System | Location |
 | --- | --- |
@@ -71,8 +80,9 @@ are never deleted automatically.** Delete the folder when you close a case:
 ## Current limitations
 
 - Rows cannot be sorted by clicking a column header, and results cannot be exported.
-- The window freezes briefly while a large file is laid out: about 2 seconds per
-  million rows, each time the ungrouped view is loaded or refreshed.
+- Searching all columns reads the whole file: about 6 seconds for 10 million rows.
+- Grouping by a column where almost every value is different freezes the window
+  while groups are counted: about 4 seconds for 10 million rows.
 
 ## Development
 
@@ -85,7 +95,7 @@ The tests do not need a display.
 | Path | Contents |
 | --- | --- |
 | `src/omoikane/core` | CSV loading, Parquet cache, format detection, filter expressions |
-| `src/omoikane/models` | Qt model that fetches rows and groups in small windows |
+| `src/omoikane/models` | Qt models that fetch rows and groups in small windows |
 | `src/omoikane/ui` | Main window, filter bar, grouping box, grid and theme |
 
 To support another tool's CSV, add it to `src/omoikane/core/schema_mapping.py`

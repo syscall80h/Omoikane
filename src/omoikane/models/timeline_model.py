@@ -12,8 +12,15 @@ next level in. At every level, both the group values themselves and each
 group's leaf rows are windowed and fetched lazily - a high-cardinality
 grouped column (potentially millions of distinct values on a large forensic
 CSV) never gets converted into millions of Python objects up front, only
-`rowCount` (a cheap n_unique() query) and whatever window is actually being
-displayed.
+whatever window is actually being displayed.
+
+Every query that has to look at the whole file runs once, and only its compact
+result is kept in Polars' native memory: the ids of the rows matching the
+filters, the counts of each group, the ids of the rows of each opened group.
+Scrolling then only reads the rows it shows.
+
+The tree is not meant to be handed to a QTreeView, which visits every row on
+each reset; VisibleRowsModel presents it as a flat table instead.
 
 Tree indices are addressed through a small node registry rather than a
 fixed-depth internalId scheme, since the grouping depth is no longer fixed
@@ -33,12 +40,13 @@ import polars as pl
 from PySide6.QtCore import QAbstractItemModel, QModelIndex, Qt
 
 from omoikane.core.data_loader import (
+    GROUP_COUNT_COLUMN,
     ROW_ID_COLUMN,
     TimelineData,
-    count_distinct,
     filter_by_path,
-    group_counts_window,
-    locate_row_id,
+    group_counts,
+    matching_row_ids,
+    rows_by_id,
     window_slice,
 )
 from omoikane.core.filters import FilterSet, build_expression
@@ -88,8 +96,9 @@ class TimelineModel(QAbstractItemModel):
         super().__init__(parent)
         self._timeline = timeline_data
         self._base_lazy_frame = timeline_data.lazy_frame
-        self._active_lazy_frame = self._base_lazy_frame
         self._filters = FilterSet()
+        # Ids of the rows matching the filters, or None when there are none.
+        self._matches: pl.Series | None = None
         self._row_count = timeline_data.row_count()
         self._numeric_columns = get_dtype_overrides(timeline_data.tool_type).keys()
 
@@ -100,10 +109,11 @@ class TimelineModel(QAbstractItemModel):
         # Keyed by parent node id (or _TOP_LEVEL): the currently cached
         # window of that parent's child *group* nodes.
         self._group_windows: dict[int, _GroupWindow] = {}
-        # Keyed by parent node id (or _TOP_LEVEL): total number of distinct
-        # child group values, cached separately since it's cheap (n_unique)
-        # but still worth not re-querying on every rowCount() call.
-        self._group_child_counts: dict[int, int] = {}
+        # Keyed by parent node id (or _TOP_LEVEL): every child group value
+        # with its row count.
+        self._group_child_counts: dict[int, pl.DataFrame] = {}
+        # Keyed by the *last-level* group node id: ids of that group's rows.
+        self._leaf_row_ids: dict[int, pl.Series] = {}
         # Keyed by the *last-level* group node id (or _TOP_LEVEL in flat
         # mode): windowed leaf rows.
         self._leaf_windows: dict[int, tuple[int, pl.DataFrame]] = {}
@@ -111,12 +121,6 @@ class TimelineModel(QAbstractItemModel):
     # -- QAbstractItemModel tree protocol -----------------------------------
 
     def index(self, row: int, column: int, parent: QModelIndex = QModelIndex()) -> QModelIndex:
-        if not self._group_columns:
-            # Fast path: QTreeView indexes every single row on each reset, and
-            # the generic hasIndex() check doubles the cost of doing so.
-            if parent.isValid() or not (0 <= row < self._row_count and 0 <= column < len(self._display_columns)):
-                return QModelIndex()
-            return self.createIndex(row, column, self._TOP_LEVEL)
         if not self.hasIndex(row, column, parent):
             return QModelIndex()
         if not parent.isValid():
@@ -137,22 +141,14 @@ class TimelineModel(QAbstractItemModel):
         if not parent.isValid():
             if not self._group_columns:
                 return self._row_count
-            return self._child_group_count(self._TOP_LEVEL)
+            return self._child_groups(self._TOP_LEVEL).height
         if not self._group_columns or parent.column() != 0 or not self._is_group_node(parent):
             return 0
 
         node = self._nodes[self._resolve_node_id(parent)]
         if node.level < len(self._group_columns) - 1:
-            return self._child_group_count(node.node_id)
+            return self._child_groups(node.node_id).height
         return node.count
-
-    def hasChildren(self, parent: QModelIndex = QModelIndex()) -> bool:
-        # The view asks this for every row it lays out. The default goes
-        # through rowCount(), i.e. one query per visible group; a group always
-        # has at least one row, so its type is enough to answer.
-        if not parent.isValid():
-            return self.rowCount() > 0
-        return bool(self._group_columns) and parent.column() == 0 and self._is_group_node(parent)
 
     def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:
         return len(self._display_columns)
@@ -210,17 +206,23 @@ class TimelineModel(QAbstractItemModel):
     def _scope(self, parent_id: int) -> tuple[pl.LazyFrame, tuple[tuple[str, object], ...], int]:
         """Return (rows under `parent_id`, its group path, level of its children)."""
         if parent_id == self._TOP_LEVEL:
-            return self._active_lazy_frame, (), 0
+            return self._active_lazy_frame(), (), 0
         node = self._nodes[parent_id]
-        return filter_by_path(self._active_lazy_frame, node.path), node.path, node.level + 1
+        return filter_by_path(self._active_lazy_frame(), node.path), node.path, node.level + 1
 
-    def _child_group_count(self, parent_id: int) -> int:
-        cached = self._group_child_counts.get(parent_id)
-        if cached is None:
+    def _active_lazy_frame(self) -> pl.LazyFrame:
+        """The rows matching the filters, without evaluating the filters again."""
+        if self._matches is None:
+            return self._base_lazy_frame
+        return self._base_lazy_frame.join(self._matches.to_frame().lazy(), on=ROW_ID_COLUMN, how="semi")
+
+    def _child_groups(self, parent_id: int) -> pl.DataFrame:
+        groups = self._group_child_counts.get(parent_id)
+        if groups is None:
             lazy_frame, _, level = self._scope(parent_id)
-            cached = count_distinct(lazy_frame, self._group_columns[level])
-            self._group_child_counts[parent_id] = cached
-        return cached
+            groups = group_counts(lazy_frame, self._group_columns[level])
+            self._group_child_counts[parent_id] = groups
+        return groups
 
     def _fetch_group_window(self, parent_id: int, row: int) -> _GroupWindow:
         """Fetch (and cache) the window of child group nodes around `row`.
@@ -228,13 +230,13 @@ class TimelineModel(QAbstractItemModel):
         Mirrors the leaf/flat windowing below, one level up: only the
         requested slice of distinct group values is ever pulled into Python.
         """
-        lazy_frame, parent_path, level = self._scope(parent_id)
+        _, parent_path, level = self._scope(parent_id)
         column = self._group_columns[level]
         new_offset = max(0, row - WINDOW_SIZE // 2)
-        counts = group_counts_window(lazy_frame, column, new_offset, WINDOW_SIZE)
+        groups = self._child_groups(parent_id).slice(new_offset, WINDOW_SIZE)
 
         node_ids: list[int] = []
-        for position, (value, count) in enumerate(counts, start=new_offset):
+        for position, (value, count) in enumerate(zip(groups[column], groups[GROUP_COUNT_COLUMN]), start=new_offset):
             # A group keeps its id when its window is fetched again: the view
             # identifies expanded and selected child rows by it.
             node_id = self._node_ids_by_position.setdefault((parent_id, position), len(self._nodes) + 1)
@@ -294,10 +296,28 @@ class TimelineModel(QAbstractItemModel):
                 return cached
 
         new_offset = max(0, row - WINDOW_SIZE // 2)
-        lazy_frame, _, _ = self._scope(parent_node_id)
-        fetched = (new_offset, window_slice(lazy_frame, new_offset, WINDOW_SIZE))
+        row_ids = self._leaf_ids(parent_node_id)
+        if row_ids is None:
+            window = window_slice(self._base_lazy_frame, new_offset, WINDOW_SIZE)
+        else:
+            window = rows_by_id(self._base_lazy_frame, row_ids.slice(new_offset, WINDOW_SIZE))
+        fetched = (new_offset, window)
         self._leaf_windows[parent_node_id] = fetched
         return fetched
+
+    def _leaf_ids(self, parent_node_id: int) -> pl.Series | None:
+        """Ids of the rows under a last-level group, or of all rows in flat mode.
+
+        None means every row of the file.
+        """
+        if parent_node_id == self._TOP_LEVEL:
+            return self._matches
+        row_ids = self._leaf_row_ids.get(parent_node_id)
+        if row_ids is None:
+            lazy_frame, _, _ = self._scope(parent_node_id)
+            row_ids = lazy_frame.select(ROW_ID_COLUMN).collect()[ROW_ID_COLUMN].sort()
+            self._leaf_row_ids[parent_node_id] = row_ids
+        return row_ids
 
     # -- filtering --------------------------------------------------------
 
@@ -309,18 +329,26 @@ class TimelineModel(QAbstractItemModel):
     def filters(self) -> FilterSet:
         return self._filters
 
-    def set_filters(self, filters: FilterSet) -> None:
-        """Apply a new filter set, replacing whatever filters were active."""
-        expr = build_expression(filters, self._timeline.columns)
-        new_frame = self._base_lazy_frame if expr is None else self._base_lazy_frame.filter(expr)
-        new_row_count = new_frame.select(pl.len()).collect().item()
+    def find_matches(self, filters: FilterSet) -> pl.Series | None:
+        """Ids of the rows matching `filters`, or None if there are no filters.
 
+        This is the slow part of filtering. It changes nothing on the model, so
+        it can run in another thread, followed by apply_matches() in the GUI's.
+        """
+        expr = build_expression(filters, self._timeline.columns)
+        return None if expr is None else matching_row_ids(self._base_lazy_frame, expr)
+
+    def apply_matches(self, filters: FilterSet, matches: pl.Series | None) -> None:
         self.beginResetModel()
         self._filters = filters
-        self._active_lazy_frame = new_frame
-        self._row_count = new_row_count
+        self._matches = matches
+        self._row_count = self._timeline.row_count() if matches is None else matches.len()
         self._rebuild_group_tree()
         self.endResetModel()
+
+    def set_filters(self, filters: FilterSet) -> None:
+        """Apply a new filter set, replacing whatever filters were active."""
+        self.apply_matches(filters, self.find_matches(filters))
 
     def clear_filters(self) -> None:
         self.set_filters(FilterSet())
@@ -330,9 +358,14 @@ class TimelineModel(QAbstractItemModel):
 
         Only meaningful in flat (ungrouped) mode: in grouped mode there is no
         single top-level row per record, so this always returns a position
-        relative to the flat active LazyFrame regardless of grouping.
+        relative to the flat view regardless of grouping.
         """
-        return locate_row_id(self._active_lazy_frame, row_id)
+        if self._matches is None:
+            # Ids number the rows of the file from 0.
+            return row_id if 0 <= row_id < self._row_count else None
+        position = self._matches.search_sorted(row_id, side="left")
+        found = position < self._matches.len() and self._matches[position] == row_id
+        return position if found else None
 
     # -- grouping -----------------------------------------------------------
 
@@ -364,4 +397,5 @@ class TimelineModel(QAbstractItemModel):
         self._node_ids_by_position = {}
         self._group_windows = {}
         self._group_child_counts = {}
+        self._leaf_row_ids = {}
         self._leaf_windows = {}

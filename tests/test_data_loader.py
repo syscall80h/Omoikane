@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import os
+import stat
+import sys
+import time
 from pathlib import Path
 
 import polars as pl
@@ -7,11 +11,13 @@ import pytest
 
 from omoikane.core.data_loader import (
     ROW_ID_COLUMN,
-    count_distinct,
+    clear_cache,
+    delete_expired_cache,
     filter_by_path,
-    group_counts_window,
+    group_counts,
     load_csv,
-    locate_row_id,
+    matching_row_ids,
+    rows_by_id,
     window_slice,
 )
 from omoikane.core.schema_mapping import ToolType
@@ -70,59 +76,29 @@ def test_window_near_end_is_truncated() -> None:
     assert window.height == 3
 
 
-def test_locate_row_id_finds_existing_row() -> None:
-    timeline = load_csv(SAMPLE_CSV)
-    assert locate_row_id(timeline.lazy_frame, 42) == 42
-
-
-def test_locate_row_id_returns_none_for_missing_row() -> None:
-    timeline = load_csv(SAMPLE_CSV)
-    assert locate_row_id(timeline.lazy_frame, 999_999) is None
-
-
-def test_locate_row_id_on_filtered_frame() -> None:
-    timeline = load_csv(SAMPLE_CSV)
-    filtered = timeline.lazy_frame.filter(pl.col("EntryNumber") > 100)
-    # Row _row_id=42 has EntryNumber=47 (5-offset), which is filtered out.
-    assert locate_row_id(filtered, 0) is None
-
-
-def test_count_distinct_matches_raw_csv() -> None:
-    import csv
-
-    timeline = load_csv(SAMPLE_CSV)
-    with SAMPLE_CSV.open() as f:
-        rows = list(csv.DictReader(f))
-    expected = len({r["Extension"] or None for r in rows})
-
-    assert count_distinct(timeline.lazy_frame, "Extension") == expected
-
-
-def test_group_counts_window_matches_raw_csv() -> None:
+def test_group_counts_match_raw_csv() -> None:
     import csv
     from collections import Counter
 
     timeline = load_csv(SAMPLE_CSV)
     with SAMPLE_CSV.open() as f:
-        rows = list(csv.DictReader(f))
-    # polars treats empty CSV fields as null, not empty string.
-    expected = Counter(r["Extension"] or None for r in rows)
+        # polars treats empty CSV fields as null, not empty string.
+        expected = Counter(r["Extension"] or None for r in csv.DictReader(f))
 
-    groups = group_counts_window(timeline.lazy_frame, "Extension", offset=0, length=len(expected))
-    actual = {value: count for value, count in groups}
+    groups = group_counts(timeline.lazy_frame, "Extension")
 
-    assert actual == dict(expected)
-    assert sum(count for _, count in groups) == 300
+    assert dict(groups.iter_rows()) == dict(expected)
+    values = groups["Extension"].drop_nulls().to_list()
+    assert values == sorted(values)
 
 
-def test_group_counts_window_respects_offset_and_length() -> None:
+def test_rows_by_id_returns_exactly_those_rows() -> None:
     timeline = load_csv(SAMPLE_CSV)
-    total = count_distinct(timeline.lazy_frame, "Extension")
-
-    first_window = group_counts_window(timeline.lazy_frame, "Extension", offset=0, length=total)
-    partial_window = group_counts_window(timeline.lazy_frame, "Extension", offset=2, length=3)
-
-    assert partial_window == first_window[2:5]
+    row_ids = matching_row_ids(timeline.lazy_frame, pl.col("Extension") == "docx")
+    window = rows_by_id(timeline.lazy_frame, row_ids.slice(3, 5))
+    assert window[ROW_ID_COLUMN].to_list() == row_ids.to_list()[3:8]
+    assert set(window["Extension"]) == {"docx"}
+    assert rows_by_id(timeline.lazy_frame, row_ids.head(0)).height == 0
 
 
 def test_filter_by_path_single_condition() -> None:
@@ -214,3 +190,41 @@ def test_failed_conversion_leaves_no_cache_behind(tmp_path: Path, monkeypatch: p
         with pytest.raises(pl.exceptions.ComputeError):
             load_csv(csv_path)
     assert [p for p in (tmp_path / "cache").rglob("*") if p.is_file()] == []
+
+
+@pytest.fixture
+def cache_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "cache"))
+    return tmp_path / "cache"
+
+
+def test_only_cache_files_unused_for_long_expire(cache_home: Path, tmp_path: Path) -> None:
+    csv_path = tmp_path / "other.csv"
+    csv_path.write_text("A\n1\n")
+    old, recent, reopened = load_csv(csv_path), load_csv(SAMPLE_CSV), None
+    csv_path.write_text("A\n1\n2\n")
+    reopened = load_csv(csv_path)
+    eight_days_ago = time.time() - 8 * 24 * 3600
+    for timeline in (old, reopened):
+        os.utime(timeline.parquet_path, (eight_days_ago, eight_days_ago))
+    load_csv(csv_path)  # opening it again makes it recent
+
+    delete_expired_cache()
+
+    assert not old.parquet_path.exists()
+    assert recent.parquet_path.exists()
+    assert reopened.parquet_path.exists()
+
+
+def test_clear_cache_deletes_every_copy_but_not_the_csv(cache_home: Path) -> None:
+    timeline = load_csv(SAMPLE_CSV)
+    assert clear_cache() == []
+    assert not timeline.parquet_path.exists()
+    assert SAMPLE_CSV.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")
+def test_cache_is_private_to_the_user(cache_home: Path) -> None:
+    cache_dir = load_csv(SAMPLE_CSV).parquet_path.parent
+    assert stat.S_IMODE(cache_dir.stat().st_mode) == 0o700

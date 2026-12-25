@@ -4,8 +4,9 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QMimeData, QPointF, Qt
+from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt
 from PySide6.QtGui import QDropEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMessageBox, QToolButton
 
 from omoikane.core.filters import FilterOperator
@@ -51,14 +52,14 @@ def test_loading_another_file_drops_the_previous_filters(window: MainWindow) -> 
 def test_clear_filters_shortcut_clears_everything_and_keeps_selection(window: MainWindow) -> None:
     window.filter_bar._global_regex_checkbox.setChecked(True)
     _add_filter(window, "Extension", FilterOperator.EQUALS, "docx")
-    index = window._model().index(5, 0)
-    window.tree_view.setCurrentIndex(index)
+    index = window.grid.model().index(5, 0)
+    window.grid.setCurrentIndex(index)
     entry_number = index.data()
 
-    _clear_filters_keep_selection(window.tree_view, window.filter_bar)
+    _clear_filters_keep_selection(window.grid, window.filter_bar)
 
     assert window._model().rowCount() == 300
-    assert window.tree_view.currentIndex().data() == entry_number
+    assert window.grid.currentIndex().data() == entry_number
 
 
 def test_invalid_regex_is_reported_and_not_applied(window: MainWindow) -> None:
@@ -105,7 +106,7 @@ def test_date_range_includes_the_whole_last_second(window: MainWindow) -> None:
 
 
 def test_regrouping_keeps_column_widths(window: MainWindow) -> None:
-    view, model = window.tree_view, window._model()
+    view, model = window.grid, window._model()
     file_name = model._display_columns.index("FileName")
     first_width = view.columnWidth(0)
     view.setColumnWidth(file_name, 222)
@@ -156,6 +157,44 @@ def test_unreadable_csv_shows_an_error(qapp, tmp_path: Path, monkeypatch: pytest
     assert "empty.csv" in messages[0]
     assert window.view_stack.currentWidget() is window.empty_state
     assert qapp.overrideCursor() is None
+
+
+def test_groups_expand_with_mouse_and_keyboard(window: MainWindow) -> None:
+    window.resize(1200, 800)
+    window.show()
+    window._on_grouping_requested("Extension")
+    grid, rows = window.grid, window.grid.model()
+    collapsed = rows.rowCount()
+    second_row = QPoint(10, grid.rowViewportPosition(1) + 10)
+
+    QTest.mouseClick(grid.viewport(), Qt.MouseButton.LeftButton, pos=second_row)
+    assert rows.is_expanded(1)
+    assert grid.currentIndex().row() == 1
+
+    QTest.keyClick(grid, Qt.Key.Key_Left)
+    assert rows.rowCount() == collapsed
+    QTest.keyClick(grid, Qt.Key.Key_Right)
+    assert rows.is_expanded(1)
+
+    QTest.mouseDClick(grid.viewport(), Qt.MouseButton.LeftButton, pos=second_row + QPoint(200, 0))
+    assert rows.rowCount() == collapsed
+
+
+@pytest.mark.parametrize("answer", [QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No])
+def test_deleting_cached_copies(answer, qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: answer)
+    window = MainWindow()
+    window.load_csv(str(SAMPLE_CSV))
+    copy = window._model().timeline_data.parquet_path
+
+    window._prompt_delete_cache()
+
+    confirmed = answer == QMessageBox.StandardButton.Yes
+    assert copy.exists() is not confirmed
+    assert (window._model() is None) is confirmed
+    assert (window.view_stack.currentWidget() is window.empty_state) is confirmed
 
 
 def _contrast(first: str, second: str) -> float:

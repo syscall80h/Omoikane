@@ -12,30 +12,27 @@ still cleared, but reselection is skipped.
 from __future__ import annotations
 
 from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import QTreeView
 
 from omoikane.core.filters import FilterSet
-from omoikane.models.timeline_model import ROW_ID_ROLE, TimelineModel
 from omoikane.ui.filter_bar import FilterBar
+from omoikane.ui.timeline_view import TimelineView
 
 
-def install_clear_filters_shortcut(tree_view: QTreeView, filter_bar: FilterBar) -> QAction:
-    action = QAction("Clear Filters (Keep Selection)", tree_view)
+def install_clear_filters_shortcut(grid: TimelineView, filter_bar: FilterBar) -> QAction:
+    action = QAction("Clear Filters (Keep Selection)", grid)
     action.setShortcut(QKeySequence("Ctrl+E"))
-    action.triggered.connect(lambda: _clear_filters_keep_selection(tree_view, filter_bar))
-    tree_view.addAction(action)
+    action.triggered.connect(lambda: _clear_filters_keep_selection(grid, filter_bar))
+    grid.addAction(action)
     return action
 
 
-def _clear_filters_keep_selection(tree_view: QTreeView, filter_bar: FilterBar) -> None:
-    model = tree_view.model()
-    if not isinstance(model, TimelineModel):
+def _clear_filters_keep_selection(grid: TimelineView, filter_bar: FilterBar) -> None:
+    model = grid.timeline_model
+    if model is None:
         return
 
-    selected_index = tree_view.currentIndex()
-    row_id = None
-    if selected_index.isValid() and not model.is_grouped:
-        row_id = model.data(selected_index, ROW_ID_ROLE)
+    row_id = None if model.is_grouped else grid.current_row_id()
+    column = grid.currentIndex().column()
 
     model.set_filters(FilterSet())
     filter_bar.reset()
@@ -43,10 +40,6 @@ def _clear_filters_keep_selection(tree_view: QTreeView, filter_bar: FilterBar) -
     if row_id is None:
         return
 
-    new_row = model.locate_row(row_id)
-    if new_row is None:
-        return
-
-    new_index = model.index(new_row, selected_index.column())
-    tree_view.setCurrentIndex(new_index)
-    tree_view.scrollTo(new_index)
+    new_index = grid.model().index(model.locate_row(row_id), column)
+    grid.setCurrentIndex(new_index)
+    grid.scrollTo(new_index)

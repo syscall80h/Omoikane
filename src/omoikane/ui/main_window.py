@@ -9,7 +9,6 @@ import polars as pl
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
-    QApplication,
     QFileDialog,
     QLabel,
     QMainWindow,
@@ -20,9 +19,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from omoikane.core.data_loader import load_csv
+from omoikane.core.data_loader import CACHE_MAX_AGE_DAYS, cache_size, clear_cache, load_csv
+from omoikane.core.filters import FilterSet
 from omoikane.core.schema_mapping import ToolType, get_date_columns
 from omoikane.models.timeline_model import TimelineModel, friendly_column_name
+from omoikane.ui.background import run_in_background
 from omoikane.ui.column_header import GroupBox
 from omoikane.ui.filter_bar import FilterBar
 from omoikane.ui.shortcuts import install_clear_filters_shortcut
@@ -36,7 +37,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("Omoikane - Timeline Explorer")
 
-        self.tree_view = TimelineView()
+        self.grid = TimelineView()
 
         self.filter_bar = FilterBar()
         self.filter_bar.filtersChanged.connect(self._on_filters_changed)
@@ -52,7 +53,7 @@ class MainWindow(QMainWindow):
         workspace_layout.setSpacing(10)
         workspace_layout.addWidget(self.filter_bar)
         workspace_layout.addWidget(self.group_box)
-        workspace_layout.addWidget(self.tree_view, stretch=1)
+        workspace_layout.addWidget(self.grid, stretch=1)
 
         open_action = QAction("&Open CSV...", self)
         open_action.setShortcut(QKeySequence.StandardKey.Open)
@@ -64,10 +65,16 @@ class MainWindow(QMainWindow):
         self.view_stack.addWidget(self.workspace)
         self.setCentralWidget(self.view_stack)
 
-        self.menuBar().addMenu("&File").addAction(open_action)
-        self.menuBar().addMenu("&Edit").addAction(install_clear_filters_shortcut(self.tree_view, self.filter_bar))
+        delete_cache_action = QAction("&Delete Cached Copies...", self)
+        delete_cache_action.triggered.connect(self._prompt_delete_cache)
 
-        self.statusBar().showMessage("No file loaded")
+        file_menu = self.menuBar().addMenu("&File")
+        file_menu.addAction(open_action)
+        file_menu.addSeparator()
+        file_menu.addAction(delete_cache_action)
+        self.menuBar().addMenu("&Edit").addAction(install_clear_filters_shortcut(self.grid, self.filter_bar))
+
+        self._update_status()
 
     def _build_empty_state(self) -> QWidget:
         title = QLabel("Open a timeline")
@@ -90,27 +97,26 @@ class MainWindow(QMainWindow):
         return page
 
     def _model(self) -> TimelineModel | None:
-        return self.tree_view.model()
+        return self.grid.timeline_model
 
     def _prompt_open_csv(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Open CSV", "", "CSV Files (*.csv)")
         if not path:
             return
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        self.statusBar().showMessage(f"Opening {Path(path).name}...")
         try:
             self.load_csv(path)
         except (OSError, UnicodeDecodeError, csv.Error, pl.exceptions.PolarsError) as exc:
-            QApplication.restoreOverrideCursor()
+            self._update_status()
             reason = (str(exc).splitlines() or [type(exc).__name__])[0]
             QMessageBox.critical(self, "Could not open CSV", f"{Path(path).name} could not be loaded.\n\n{reason}")
-        else:
-            QApplication.restoreOverrideCursor()
 
     def load_csv(self, path: str) -> None:
-        timeline = load_csv(path)
-        model = TimelineModel(timeline, parent=self)
+        timeline = run_in_background(lambda: load_csv(path))
+        model = TimelineModel(timeline)
+        self.grid.show_timeline(model)
+        # After the grid's own connections: the status describes what it shows.
         model.modelReset.connect(self._update_status)
-        self.tree_view.show_timeline(model)
         self.filter_bar.reset()
         # Without a known schema, any column might hold dates.
         self.filter_bar.set_columns(timeline.columns, get_date_columns(timeline.tool_type) or timeline.columns)
@@ -118,9 +124,34 @@ class MainWindow(QMainWindow):
         self.view_stack.setCurrentWidget(self.workspace)
         self._update_status()
 
-    def _on_filters_changed(self, filters) -> None:
+    def _close_timeline(self) -> None:
+        self.grid.show_timeline(None)
+        self.view_stack.setCurrentWidget(self.empty_state)
+        self._update_status()
+
+    def _prompt_delete_cache(self) -> None:
+        answer = QMessageBox.question(
+            self,
+            "Delete cached copies",
+            f"Omoikane keeps a copy of the files you open ({cache_size() / 1e6:,.0f} MB in total), "
+            f"for {CACHE_MAX_AGE_DAYS} days after you last open them.\n\n"
+            "Delete all copies now? This closes the current timeline, and any other Omoikane window "
+            "will have to reopen its file. Your CSV files are not affected.",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._close_timeline()
+        failed = clear_cache()
+        if failed:
+            names = "\n".join(str(path) for path in failed)
+            QMessageBox.warning(self, "Delete cached copies", f"These copies could not be deleted:\n\n{names}")
+
+    def _on_filters_changed(self, filters: FilterSet) -> None:
+        model = self._model()
+        self.statusBar().showMessage("Filtering...")
+        matches = run_in_background(lambda: model.find_matches(filters))
         # Triggers modelReset, which refreshes the status bar.
-        self._model().set_filters(filters)
+        model.apply_matches(filters, matches)
 
     def _on_grouping_requested(self, column: str) -> None:
         model = self._model()
@@ -133,11 +164,14 @@ class MainWindow(QMainWindow):
 
     def _apply_grouping(self, columns: list[str]) -> None:
         # Triggers modelReset, which refreshes the status bar.
-        self.tree_view.set_grouping(columns)
+        self.grid.set_grouping(columns)
         self.group_box.set_grouped_columns(columns)
 
     def _update_status(self) -> None:
         model = self._model()
+        if model is None:
+            self.statusBar().showMessage("No file loaded")
+            return
         timeline = model.timeline_data
         if model.is_grouped:
             friendly_columns = " → ".join(friendly_column_name(c) for c in model.group_columns)
