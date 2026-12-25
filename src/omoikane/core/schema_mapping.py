@@ -73,7 +73,7 @@ _MFTECMD_SIGNATURE_COLUMNS: frozenset[str] = frozenset(
 )
 
 # Timestamp columns (stored as raw Utf8 in the Parquet cache, see
-# MFTECMD_DTYPES below), eligible for date-range filtering in phase 2.
+# MFTECMD_DTYPES below), eligible for date-range filtering.
 MFTECMD_DATE_COLUMNS: frozenset[str] = frozenset(
     {
         "Created0x10",
@@ -90,23 +90,21 @@ MFTECMD_DATE_COLUMNS: frozenset[str] = frozenset(
 # strptime format for the above columns, e.g. "2019-04-08 04:47:06.709570".
 MFTECMD_DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S%.f"
 
-# Explicit dtype overrides for columns where polars' default type inference
-# would be ambiguous or wrong. Columns not listed here (in particular the
-# Created0x*/LastModified0x*/... timestamp columns) are left to polars'
-# inference, which yields Utf8 since scan_csv does not parse dates by default.
+# Columns stored as numbers, so that grouping sorts them numerically. Every
+# column not listed here is stored as the raw CSV text, including timestamps
+# and True/False flags (filters must match what the grid displays).
 MFTECMD_DTYPES: dict[str, pl.DataType] = {
     "EntryNumber": pl.UInt32,
     "SequenceNumber": pl.UInt16,
     "ParentEntryNumber": pl.UInt32,
     "ParentSequenceNumber": pl.UInt16,
-    "InUse": pl.Boolean,
-    "IsDirectory": pl.Boolean,
-    "HasAds": pl.Boolean,
-    "IsAds": pl.Boolean,
     "FileSize": pl.UInt64,
-    "Timestomped": pl.Boolean,
-    "uSecZeros": pl.Boolean,
-    "Copied": pl.Boolean,
+    "UpdateSequenceNumber": pl.Int64,
+    "LogfileSequenceNumber": pl.Int64,
+    "SecurityId": pl.Int64,
+    "ReferenceCount": pl.Int64,
+    "FnAttributeId": pl.Int64,
+    "OtherAttributeId": pl.Int64,
 }
 
 

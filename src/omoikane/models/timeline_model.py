@@ -42,9 +42,12 @@ from omoikane.core.data_loader import (
     window_slice,
 )
 from omoikane.core.filters import FilterSet, build_expression
+from omoikane.core.schema_mapping import get_dtype_overrides
 
 WINDOW_SIZE = 200
 ROW_ID_ROLE = Qt.ItemDataRole.UserRole + 1
+# On group rows only: a (friendly column name, value, row count) tuple.
+GROUP_ROLE = Qt.ItemDataRole.UserRole + 2
 
 _CAMEL_CASE_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 
@@ -88,11 +91,12 @@ class TimelineModel(QAbstractItemModel):
         self._active_lazy_frame = self._base_lazy_frame
         self._filters = FilterSet()
         self._row_count = timeline_data.row_count()
+        self._numeric_columns = get_dtype_overrides(timeline_data.tool_type).keys()
 
         self._group_columns: list[str] = []
         self._display_columns: list[str] = list(timeline_data.columns)
         self._nodes: dict[int, _GroupNode] = {}
-        self._next_node_id = 1
+        self._node_ids_by_position: dict[tuple[int, int], int] = {}
         # Keyed by parent node id (or _TOP_LEVEL): the currently cached
         # window of that parent's child *group* nodes.
         self._group_windows: dict[int, _GroupWindow] = {}
@@ -100,15 +104,19 @@ class TimelineModel(QAbstractItemModel):
         # child group values, cached separately since it's cheap (n_unique)
         # but still worth not re-querying on every rowCount() call.
         self._group_child_counts: dict[int, int] = {}
-        # Keyed by the *last-level* group node id: windowed leaf rows.
+        # Keyed by the *last-level* group node id (or _TOP_LEVEL in flat
+        # mode): windowed leaf rows.
         self._leaf_windows: dict[int, tuple[int, pl.DataFrame]] = {}
-
-        self._window_offset = 0
-        self._window: pl.DataFrame = pl.DataFrame()
 
     # -- QAbstractItemModel tree protocol -----------------------------------
 
     def index(self, row: int, column: int, parent: QModelIndex = QModelIndex()) -> QModelIndex:
+        if not self._group_columns:
+            # Fast path: QTreeView indexes every single row on each reset, and
+            # the generic hasIndex() check doubles the cost of doing so.
+            if parent.isValid() or not (0 <= row < self._row_count and 0 <= column < len(self._display_columns)):
+                return QModelIndex()
+            return self.createIndex(row, column, self._TOP_LEVEL)
         if not self.hasIndex(row, column, parent):
             return QModelIndex()
         if not parent.isValid():
@@ -129,22 +137,40 @@ class TimelineModel(QAbstractItemModel):
         if not parent.isValid():
             if not self._group_columns:
                 return self._row_count
-            return self._child_group_count(self._TOP_LEVEL, (), 0)
+            return self._child_group_count(self._TOP_LEVEL)
         if not self._group_columns or parent.column() != 0 or not self._is_group_node(parent):
             return 0
 
         node = self._nodes[self._resolve_node_id(parent)]
         if node.level < len(self._group_columns) - 1:
-            return self._child_group_count(node.node_id, node.path, node.level + 1)
+            return self._child_group_count(node.node_id)
         return node.count
+
+    def hasChildren(self, parent: QModelIndex = QModelIndex()) -> bool:
+        # The view asks this for every row it lays out. The default goes
+        # through rowCount(), i.e. one query per visible group; a group always
+        # has at least one row, so its type is enough to answer.
+        if not parent.isValid():
+            return self.rowCount() > 0
+        return bool(self._group_columns) and parent.column() == 0 and self._is_group_node(parent)
 
     def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:
         return len(self._display_columns)
 
     def headerData(self, section: int, orientation: Qt.Orientation, role: int = Qt.ItemDataRole.DisplayRole):
-        if role != Qt.ItemDataRole.DisplayRole or orientation != Qt.Orientation.Horizontal:
+        if orientation != Qt.Orientation.Horizontal:
+            return None
+        if role == Qt.ItemDataRole.TextAlignmentRole:
+            return self._alignment(section)
+        if role != Qt.ItemDataRole.DisplayRole:
             return None
         return friendly_column_name(self._display_columns[section])
+
+    def _alignment(self, section: int) -> Qt.AlignmentFlag | None:
+        """Numbers line up on the right; everything else keeps the default."""
+        if self._display_columns[section] in self._numeric_columns:
+            return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        return None
 
     def column_at(self, section: int) -> str:
         """The raw (non-friendly) column name shown at header section `section`.
@@ -181,15 +207,20 @@ class TimelineModel(QAbstractItemModel):
             return True
         return self._nodes[parent_id].level < len(self._group_columns) - 1
 
-    def _child_group_count(self, parent_id: int, parent_path: tuple[tuple[str, object], ...], level: int) -> int:
+    def _scope(self, parent_id: int) -> tuple[pl.LazyFrame, tuple[tuple[str, object], ...], int]:
+        """Return (rows under `parent_id`, its group path, level of its children)."""
+        if parent_id == self._TOP_LEVEL:
+            return self._active_lazy_frame, (), 0
+        node = self._nodes[parent_id]
+        return filter_by_path(self._active_lazy_frame, node.path), node.path, node.level + 1
+
+    def _child_group_count(self, parent_id: int) -> int:
         cached = self._group_child_counts.get(parent_id)
-        if cached is not None:
-            return cached
-        column = self._group_columns[level]
-        lazy_frame = filter_by_path(self._active_lazy_frame, parent_path)
-        count = count_distinct(lazy_frame, column)
-        self._group_child_counts[parent_id] = count
-        return count
+        if cached is None:
+            lazy_frame, _, level = self._scope(parent_id)
+            cached = count_distinct(lazy_frame, self._group_columns[level])
+            self._group_child_counts[parent_id] = cached
+        return cached
 
     def _fetch_group_window(self, parent_id: int, row: int) -> _GroupWindow:
         """Fetch (and cache) the window of child group nodes around `row`.
@@ -197,32 +228,26 @@ class TimelineModel(QAbstractItemModel):
         Mirrors the leaf/flat windowing below, one level up: only the
         requested slice of distinct group values is ever pulled into Python.
         """
-        if parent_id == self._TOP_LEVEL:
-            parent_path: tuple[tuple[str, object], ...] = ()
-            level = 0
-        else:
-            parent_node = self._nodes[parent_id]
-            parent_path = parent_node.path
-            level = parent_node.level + 1
-
+        lazy_frame, parent_path, level = self._scope(parent_id)
         column = self._group_columns[level]
         new_offset = max(0, row - WINDOW_SIZE // 2)
-        lazy_frame = filter_by_path(self._active_lazy_frame, parent_path)
         counts = group_counts_window(lazy_frame, column, new_offset, WINDOW_SIZE)
 
         node_ids: list[int] = []
-        for i, (value, count) in enumerate(counts):
-            node_id = self._next_node_id
-            self._next_node_id += 1
-            self._nodes[node_id] = _GroupNode(
-                node_id=node_id,
-                level=level,
-                value=value,
-                count=count,
-                path=(*parent_path, (column, value)),
-                parent_id=parent_id,
-                row_in_parent=new_offset + i,
-            )
+        for position, (value, count) in enumerate(counts, start=new_offset):
+            # A group keeps its id when its window is fetched again: the view
+            # identifies expanded and selected child rows by it.
+            node_id = self._node_ids_by_position.setdefault((parent_id, position), len(self._nodes) + 1)
+            if node_id not in self._nodes:
+                self._nodes[node_id] = _GroupNode(
+                    node_id=node_id,
+                    level=level,
+                    value=value,
+                    count=count,
+                    path=(*parent_path, (column, value)),
+                    parent_id=parent_id,
+                    row_in_parent=position,
+                )
             node_ids.append(node_id)
 
         window = _GroupWindow(offset=new_offset, node_ids=node_ids)
@@ -230,13 +255,15 @@ class TimelineModel(QAbstractItemModel):
         return window
 
     def _group_node_data(self, index: QModelIndex, role: int):
-        if role not in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole):
+        if role not in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole, GROUP_ROLE):
             return None
         node = self._nodes[self._resolve_node_id(index)]
-        if index.column() != 0:
-            return ""
         display_value = "(empty)" if node.value is None else str(node.value)
         column_name = friendly_column_name(self._group_columns[node.level])
+        if role == GROUP_ROLE:
+            return column_name, display_value, node.count
+        if index.column() != 0:
+            return ""
         return f"{column_name}: {display_value} (Count={node.count})"
 
     def _leaf_data(self, index: QModelIndex, role: int):
@@ -249,41 +276,28 @@ class TimelineModel(QAbstractItemModel):
             column_name = self._display_columns[index.column()]
             value = self._leaf_cell(row, column_name, parent_node_id)
             return "" if value is None else str(value)
+        if role == Qt.ItemDataRole.TextAlignmentRole:
+            return self._alignment(index.column())
         return None
 
     # -- windowed cell access -------------------------------------------------
 
     def _leaf_cell(self, row: int, column_name: str, parent_node_id: int):
-        if parent_node_id == self._TOP_LEVEL:
-            self._ensure_flat_window_contains(row)
-            offset, window = self._window_offset, self._window
-        else:
-            offset, window = self._ensure_leaf_window_contains(parent_node_id, row)
-        local_row = row - offset
-        return window[column_name][local_row]
+        offset, window = self._leaf_window_containing(parent_node_id, row)
+        return window[column_name][row - offset]
 
-    def _ensure_flat_window_contains(self, row: int) -> None:
-        window_height = self._window.height
-        if window_height and self._window_offset <= row < self._window_offset + window_height:
-            return
-
-        new_offset = max(0, row - WINDOW_SIZE // 2)
-        self._window = window_slice(self._active_lazy_frame, new_offset, WINDOW_SIZE)
-        self._window_offset = new_offset
-
-    def _ensure_leaf_window_contains(self, node_id: int, row: int) -> tuple[int, pl.DataFrame]:
-        cached = self._leaf_windows.get(node_id)
+    def _leaf_window_containing(self, parent_node_id: int, row: int) -> tuple[int, pl.DataFrame]:
+        cached = self._leaf_windows.get(parent_node_id)
         if cached is not None:
             offset, window = cached
-            if window.height and offset <= row < offset + window.height:
+            if offset <= row < offset + window.height:
                 return cached
 
         new_offset = max(0, row - WINDOW_SIZE // 2)
-        node = self._nodes[node_id]
-        lazy_frame = filter_by_path(self._active_lazy_frame, node.path)
-        new_window = window_slice(lazy_frame, new_offset, WINDOW_SIZE)
-        self._leaf_windows[node_id] = (new_offset, new_window)
-        return self._leaf_windows[node_id]
+        lazy_frame, _, _ = self._scope(parent_node_id)
+        fetched = (new_offset, window_slice(lazy_frame, new_offset, WINDOW_SIZE))
+        self._leaf_windows[parent_node_id] = fetched
+        return fetched
 
     # -- filtering --------------------------------------------------------
 
@@ -306,7 +320,6 @@ class TimelineModel(QAbstractItemModel):
         self._active_lazy_frame = new_frame
         self._row_count = new_row_count
         self._rebuild_group_tree()
-        self._reset_flat_window()
         self.endResetModel()
 
     def clear_filters(self) -> None:
@@ -339,7 +352,6 @@ class TimelineModel(QAbstractItemModel):
         self.beginResetModel()
         self._group_columns = list(columns)
         self._rebuild_group_tree()
-        self._reset_flat_window()
         self.endResetModel()
 
     def clear_grouping(self) -> None:
@@ -349,11 +361,7 @@ class TimelineModel(QAbstractItemModel):
         grouped = set(self._group_columns)
         self._display_columns = [c for c in self._timeline.columns if c not in grouped]
         self._nodes = {}
-        self._next_node_id = 1
+        self._node_ids_by_position = {}
         self._group_windows = {}
         self._group_child_counts = {}
         self._leaf_windows = {}
-
-    def _reset_flat_window(self) -> None:
-        self._window_offset = 0
-        self._window = pl.DataFrame()

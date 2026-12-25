@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import csv
+import os
 import random
 from pathlib import Path
+
+import pytest
 
 from omoikane.core.schema_mapping import MFTECMD_HEADERS
 
@@ -92,3 +95,12 @@ def write_mftecmd_csv(path: Path, n_rows: int, seed: int = 42) -> Path:
         for row_index in range(n_rows):
             writer.writerow(generate_mftecmd_row(row_index, rng))
     return path
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    """A QApplication that needs no display."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    return QApplication.instance() or QApplication([])

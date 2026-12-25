@@ -42,17 +42,32 @@ class FilterSet:
         return not self.global_text and not self.column_filters
 
 
+def regex_error(pattern: str) -> str | None:
+    """Return why `pattern` is not a valid regex, or None if it is valid.
+
+    Polars uses Rust's regex engine, whose syntax differs from Python's `re`
+    (no look-around, no backreferences), so it has to be the one asked.
+    """
+    try:
+        pl.Series([""]).str.contains(pattern, literal=False)
+    except pl.exceptions.ComputeError as exc:
+        # The message is multi-line; the reason is what follows the last "error: ".
+        return str(exc).rsplit("error: ", 1)[-1].splitlines()[0]
+    return None
+
+
+def _as_text(column: str) -> pl.Expr:
+    return pl.col(column).cast(pl.Utf8, strict=False)
+
+
 def _text_expr(column: str, operator: FilterOperator, value: str) -> pl.Expr:
-    col_expr = pl.col(column).cast(pl.Utf8, strict=False)
     if operator is FilterOperator.EQUALS:
-        return col_expr == value
-    if operator is FilterOperator.REGEX:
-        return col_expr.str.contains(value, literal=False)
-    return col_expr.str.contains(value, literal=True)
+        return _as_text(column) == value
+    return _as_text(column).str.contains(value, literal=operator is FilterOperator.CONTAINS)
 
 
 def _date_range_expr(column: str, start: datetime | None, end: datetime | None) -> pl.Expr:
-    parsed = pl.col(column).str.to_datetime(MFTECMD_DATETIME_FORMAT, strict=False)
+    parsed = _as_text(column).str.to_datetime(MFTECMD_DATETIME_FORMAT, strict=False)
     expr = parsed.is_not_null()
     if start is not None:
         expr = expr & (parsed >= start)
@@ -71,20 +86,11 @@ def _column_filter_expr(column_filter: ColumnFilter) -> pl.Expr:
 def _global_expr(text: str, regex: bool, case_insensitive: bool, columns: list[str]) -> pl.Expr:
     if regex:
         pattern = f"(?i){text}" if case_insensitive else text
-        per_column = [pl.col(c).cast(pl.Utf8, strict=False).str.contains(pattern, literal=False) for c in columns]
-    elif case_insensitive:
+        return pl.any_horizontal(_as_text(c).str.contains(pattern, literal=False) for c in columns)
+    if case_insensitive:
         needle = text.lower()
-        per_column = [
-            pl.col(c).cast(pl.Utf8, strict=False).str.to_lowercase().str.contains(needle, literal=True)
-            for c in columns
-        ]
-    else:
-        per_column = [pl.col(c).cast(pl.Utf8, strict=False).str.contains(text, literal=True) for c in columns]
-
-    expr = per_column[0]
-    for column_expr in per_column[1:]:
-        expr = expr | column_expr
-    return expr
+        return pl.any_horizontal(_as_text(c).str.to_lowercase().str.contains(needle, literal=True) for c in columns)
+    return pl.any_horizontal(_as_text(c).str.contains(text, literal=True) for c in columns)
 
 
 def build_expression(filters: FilterSet, columns: list[str]) -> pl.Expr | None:
@@ -95,13 +101,9 @@ def build_expression(filters: FilterSet, columns: list[str]) -> pl.Expr | None:
     if filters.is_empty():
         return None
 
-    expr: pl.Expr | None = None
-    for column_filter in filters.column_filters:
-        column_expr = _column_filter_expr(column_filter)
-        expr = column_expr if expr is None else expr & column_expr
-
+    expressions = [_column_filter_expr(column_filter) for column_filter in filters.column_filters]
     if filters.global_text:
-        global_expr = _global_expr(filters.global_text, filters.global_regex, filters.global_case_insensitive, columns)
-        expr = global_expr if expr is None else expr & global_expr
-
-    return expr
+        expressions.append(
+            _global_expr(filters.global_text, filters.global_regex, filters.global_case_insensitive, columns)
+        )
+    return pl.all_horizontal(expressions)

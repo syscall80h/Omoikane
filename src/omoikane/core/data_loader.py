@@ -21,6 +21,10 @@ from omoikane.core.schema_mapping import ToolType, detect_schema, get_dtype_over
 
 ROW_ID_COLUMN = "_row_id"
 
+# Part of the cache key: bump whenever the way a CSV is converted changes, so
+# Parquet files written by an older version are not reused.
+_CACHE_VERSION = 2
+
 
 def _cache_dir() -> Path:
     if os.name == "nt":
@@ -34,7 +38,7 @@ def _cache_dir() -> Path:
 
 def _cache_path_for(csv_path: Path) -> Path:
     stat = csv_path.stat()
-    key = f"{csv_path.resolve()}:{stat.st_size}:{stat.st_mtime_ns}"
+    key = f"v{_CACHE_VERSION}:{csv_path.resolve()}:{stat.st_size}:{stat.st_mtime_ns}"
     digest = hashlib.sha256(key.encode()).hexdigest()[:24]
     return _cache_dir() / f"{digest}.parquet"
 
@@ -50,10 +54,20 @@ def _ensure_parquet_cache(csv_path: Path, tool_type: ToolType) -> Path:
     if parquet_path.exists():
         return parquet_path
 
-    dtype_overrides = get_dtype_overrides(tool_type)
-    lf = pl.scan_csv(csv_path, schema_overrides=dtype_overrides)
+    # No type inference: columns without an explicit dtype stay text. Inferring
+    # from the first rows fails on files whose later rows don't fit the guess,
+    # and rewrites evidence on the way in ("007" -> 7, "1.10" -> 1.1).
+    lf = pl.scan_csv(csv_path, schema_overrides=get_dtype_overrides(tool_type), infer_schema=False)
     lf = lf.with_row_index(name=ROW_ID_COLUMN)
-    lf.sink_parquet(parquet_path)
+
+    # Write to a temporary file first: an interrupted or failed conversion must
+    # never leave a partial Parquet file that a later load would trust.
+    partial_path = parquet_path.with_name(f"{parquet_path.name}.{os.getpid()}.partial")
+    try:
+        lf.sink_parquet(partial_path)
+        partial_path.replace(parquet_path)
+    finally:
+        partial_path.unlink(missing_ok=True)
     return parquet_path
 
 

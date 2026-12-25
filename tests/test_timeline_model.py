@@ -410,3 +410,31 @@ def test_scrolling_back_to_earlier_rows_still_works() -> None:
     model.data(model.index(280, file_name_col))  # move window forward
     index = model.index(3, file_name_col)
     assert model.data(index) == rows[3]["FileName"]
+
+
+def test_group_children_keep_their_identity_when_the_window_moves() -> None:
+    # Regression: scrolling past WINDOW_SIZE groups and back gave every group
+    # a new id, so the view lost track of expanded and selected rows.
+    model = _model()
+    model.set_grouping(["FileName", "ParentPath"])
+    before = model.index(0, 0, model.index(0, 0))
+    model.data(model.index(model.rowCount() - 1, 0))
+    after = model.index(0, 0, model.index(0, 0))
+    assert before == after
+
+
+def test_has_children_does_not_count_groups() -> None:
+    model = _model()
+    model.set_grouping(["Extension", "ParentPath"])
+    group_index = model.index(0, 0)
+    assert model.hasChildren(group_index)
+    assert model._resolve_node_id(group_index) not in model._group_child_counts
+
+    leaf_index = model.index(0, 0, model.index(0, 0, group_index))
+    assert not model.hasChildren(leaf_index)
+
+
+def test_flat_index_rejects_out_of_range_rows() -> None:
+    model = _model()
+    assert not model.index(300, 0).isValid()
+    assert not model.index(0, model.columnCount()).isValid()

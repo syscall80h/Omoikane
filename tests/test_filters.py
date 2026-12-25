@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 
 from omoikane.core.data_loader import load_csv
-from omoikane.core.filters import ColumnFilter, FilterOperator, FilterSet, build_expression
+from omoikane.core.filters import ColumnFilter, FilterOperator, FilterSet, build_expression, regex_error
 
 SAMPLE_CSV = Path(__file__).parent.parent / "testdata" / "sample_mftecmd.csv"
 
@@ -156,3 +156,22 @@ def test_global_filter_case_insensitive_with_regex() -> None:
 
     filters = FilterSet(global_text=pattern, global_regex=True, global_case_insensitive=True)
     assert _filtered_count(filters) == expected
+
+
+def test_equals_matches_true_false_flags_as_displayed() -> None:
+    expected = sum(1 for r in _raw_rows() if r["InUse"] == "True")
+    filters = FilterSet(column_filters=[ColumnFilter("InUse", FilterOperator.EQUALS, "True")])
+    assert _filtered_count(filters) == expected
+    assert expected > 0
+
+
+def test_date_range_on_a_numeric_column_matches_nothing() -> None:
+    value = (datetime(2000, 1, 1), None)
+    filters = FilterSet(column_filters=[ColumnFilter("EntryNumber", FilterOperator.DATE_RANGE, value)])
+    assert _filtered_count(filters) == 0
+
+
+def test_regex_error_explains_invalid_patterns() -> None:
+    assert regex_error(r"file_\d+") is None
+    assert regex_error("(") == "unclosed group"
+    assert "look-around" in regex_error("a(?=b)")

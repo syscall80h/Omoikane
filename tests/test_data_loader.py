@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import polars as pl
+import pytest
 
 from omoikane.core.data_loader import (
     ROW_ID_COLUMN,
@@ -184,3 +185,32 @@ def test_row_id_matches_original_csv_order() -> None:
     raw_rows = pl.read_csv(SAMPLE_CSV).head(5)
     assert window["FileName"].to_list() == raw_rows["FileName"].to_list()
     assert window["EntryNumber"].to_list() == raw_rows["EntryNumber"].to_list()
+
+
+def test_values_are_kept_exactly_as_written_in_the_csv(tmp_path: Path) -> None:
+    csv_path = tmp_path / "ids.csv"
+    csv_path.write_text("Id,Version\n007,1.10\n")
+    window = load_csv(csv_path).window(offset=0, length=1)
+    assert window["Id"].to_list() == ["007"]
+    assert window["Version"].to_list() == ["1.10"]
+
+
+def test_column_turning_textual_late_in_the_file_loads(tmp_path: Path) -> None:
+    csv_path = tmp_path / "late.csv"
+    csv_path.write_text("Id\n" + "1\n" * 20_000 + "abc\n")
+    assert load_csv(csv_path).row_count() == 20_001
+
+
+def test_failed_conversion_leaves_no_cache_behind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Regression: the partial Parquet file of a failed load used to be served
+    # on the next attempt, showing an empty timeline without any error.
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "cache"))
+    header, first_row = SAMPLE_CSV.read_text().splitlines()[:2]
+    csv_path = tmp_path / "broken.csv"
+    csv_path.write_text("\n".join([header, *[first_row] * 20_000, "not-a-number" + first_row[1:]]) + "\n")
+
+    for _attempt in range(2):
+        with pytest.raises(pl.exceptions.ComputeError):
+            load_csv(csv_path)
+    assert [p for p in (tmp_path / "cache").rglob("*") if p.is_file()] == []
