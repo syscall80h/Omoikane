@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from omoikane.core.csv_export import export_csv
 from omoikane.core.data_loader import CACHE_MAX_AGE_DAYS, cache_size, clear_cache, load_csv
 from omoikane.core.filters import FilterSet
 from omoikane.core.schema_mapping import ToolType, get_date_columns
@@ -38,6 +39,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Omoikane - Timeline Explorer")
 
         self.grid = TimelineView()
+        self.grid.sortRequested.connect(self._on_sort_requested)
 
         self.filter_bar = FilterBar()
         self.filter_bar.filtersChanged.connect(self._on_filters_changed)
@@ -65,11 +67,16 @@ class MainWindow(QMainWindow):
         self.view_stack.addWidget(self.workspace)
         self.setCentralWidget(self.view_stack)
 
+        self.export_action = QAction("&Export Rows to CSV...", self)
+        self.export_action.setShortcut(QKeySequence.StandardKey.Save)
+        self.export_action.triggered.connect(self._prompt_export_csv)
+
         delete_cache_action = QAction("&Delete Cached Copies...", self)
         delete_cache_action.triggered.connect(self._prompt_delete_cache)
 
         file_menu = self.menuBar().addMenu("&File")
         file_menu.addAction(open_action)
+        file_menu.addAction(self.export_action)
         file_menu.addSeparator()
         file_menu.addAction(delete_cache_action)
         self.menuBar().addMenu("&Edit").addAction(install_clear_filters_shortcut(self.grid, self.filter_bar))
@@ -124,6 +131,22 @@ class MainWindow(QMainWindow):
         self.view_stack.setCurrentWidget(self.workspace)
         self._update_status()
 
+    def _prompt_export_csv(self) -> None:
+        model = self._model()
+        suggested_name = f"{model.timeline_data.csv_path.stem}_export.csv"
+        path, _ = QFileDialog.getSaveFileName(self, "Export rows to CSV", suggested_name, "CSV Files (*.csv)")
+        if not path:
+            return
+        self.statusBar().showMessage(f"Exporting to {Path(path).name}...")
+        row_ids = model.displayed_row_ids()
+        try:
+            count = run_in_background(lambda: export_csv(model.timeline_data, row_ids, Path(path)))
+        except (OSError, ValueError, pl.exceptions.PolarsError) as exc:
+            self._update_status()
+            QMessageBox.critical(self, "Could not export", f"{Path(path).name} was not written.\n\n{exc}")
+        else:
+            self.statusBar().showMessage(f"Exported {count:,} rows to {path}")
+
     def _close_timeline(self) -> None:
         self.grid.show_timeline(None)
         self.view_stack.setCurrentWidget(self.empty_state)
@@ -153,6 +176,19 @@ class MainWindow(QMainWindow):
         # Triggers modelReset, which refreshes the status bar.
         model.apply_matches(filters, matches)
 
+    def _on_sort_requested(self, column: str) -> None:
+        """Cycle a column through ascending, descending, then file order."""
+        model = self._model()
+        current = model.sort_state
+        is_sorted_by_it = current is not None and current.column == column
+        if is_sorted_by_it and current.descending:
+            sort = None
+        else:
+            self.statusBar().showMessage("Sorting...")
+            sort = run_in_background(lambda: model.find_sort(column, descending=is_sorted_by_it))
+        self.grid.set_sort(sort)
+        self._update_status()
+
     def _on_grouping_requested(self, column: str) -> None:
         model = self._model()
         # Grouped columns leave the grid, so the last one has to stay.
@@ -169,6 +205,7 @@ class MainWindow(QMainWindow):
 
     def _update_status(self) -> None:
         model = self._model()
+        self.export_action.setEnabled(model is not None)
         if model is None:
             self.statusBar().showMessage("No file loaded")
             return
@@ -178,5 +215,8 @@ class MainWindow(QMainWindow):
             count_label = f"{model.rowCount():,} groups by {friendly_columns}"
         else:
             count_label = f"{model.rowCount():,} of {timeline.row_count():,} rows"
-        parts = (timeline.csv_path.name, _TOOL_LABELS[timeline.tool_type], count_label)
+        parts = [timeline.csv_path.name, _TOOL_LABELS[timeline.tool_type], count_label]
+        if (sort := model.sort_state) is not None:
+            direction = "descending" if sort.descending else "ascending"
+            parts.append(f"sorted by {friendly_column_name(sort.column)}, {direction}")
         self.statusBar().showMessage("   ·   ".join(parts))

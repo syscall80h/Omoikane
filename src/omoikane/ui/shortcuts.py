@@ -31,15 +31,11 @@ def _clear_filters_keep_selection(grid: TimelineView, filter_bar: FilterBar) -> 
     if model is None:
         return
 
-    row_id = None if model.is_grouped else grid.current_row_id()
+    row_id = grid.current_row_id()
     column = grid.currentIndex().column()
 
     model.set_filters(FilterSet())
     filter_bar.reset()
 
-    if row_id is None:
-        return
-
-    new_index = grid.model().index(model.locate_row(row_id), column)
-    grid.setCurrentIndex(new_index)
-    grid.scrollTo(new_index)
+    if row_id is not None:
+        grid.select_record(row_id, column)

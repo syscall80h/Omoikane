@@ -86,3 +86,15 @@ def test_regrouping_starts_collapsed(rows: VisibleRowsModel) -> None:
     rows.set_expanded(0, True)
     rows.timeline_model.set_grouping(["ParentPath"])
     assert all(rows.is_group(row) for row in range(rows.rowCount()))
+
+
+def test_sorting_keeps_groups_open(rows: VisibleRowsModel) -> None:
+    source = rows.timeline_model
+    source.set_grouping(["Extension"])
+    rows.set_expanded(1, True)
+    count = rows.rowCount()
+    source.apply_sort(source.find_sort("EntryNumber", descending=True))
+    assert rows.rowCount() == count
+    assert rows.is_expanded(1)
+    entries = [int(rows.index(row, 0).data()) for row in range(2, 2 + source.rowCount(source.index(1, 0)))]
+    assert entries == sorted(entries, reverse=True)

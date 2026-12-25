@@ -18,6 +18,7 @@ from omoikane.core.data_loader import (
     load_csv,
     matching_row_ids,
     rows_by_id,
+    sorted_row_ids,
     window_slice,
 )
 from omoikane.core.schema_mapping import ToolType
@@ -228,3 +229,43 @@ def test_clear_cache_deletes_every_copy_but_not_the_csv(cache_home: Path) -> Non
 def test_cache_is_private_to_the_user(cache_home: Path) -> None:
     cache_dir = load_csv(SAMPLE_CSV).parquet_path.parent
     assert stat.S_IMODE(cache_dir.stat().st_mode) == 0o700
+
+
+def test_rows_by_id_keeps_the_requested_order() -> None:
+    timeline = load_csv(SAMPLE_CSV)
+    row_ids = pl.Series(ROW_ID_COLUMN, [250, 3, 299, 0], dtype=pl.UInt32)
+    assert rows_by_id(timeline.lazy_frame, row_ids)["EntryNumber"].to_list() == [255, 8, 304, 5]
+
+
+def _sorted_values(tmp_path: Path, values: list[str], descending: bool) -> list[tuple[int, str]]:
+    csv_path = tmp_path / "values.csv"
+    csv_path.write_text("Position,Value\n" + "".join(f"{i},{v}\n" for i, v in enumerate(values)))
+    lazy_frame = load_csv(csv_path).lazy_frame
+    rows = rows_by_id(lazy_frame, sorted_row_ids(lazy_frame, "Value", descending))
+    return [(int(position), value or "") for position, value in zip(rows["Position"], rows["Value"])]
+
+
+def test_sorting_keeps_file_order_on_ties_and_empty_values_last(tmp_path: Path) -> None:
+    values = ["b", "", "a", "b", "a", ""]
+    ascending = [(2, "a"), (4, "a"), (0, "b"), (3, "b"), (1, ""), (5, "")]
+    descending = [(0, "b"), (3, "b"), (2, "a"), (4, "a"), (1, ""), (5, "")]
+    assert _sorted_values(tmp_path, values, descending=False) == ascending
+    assert _sorted_values(tmp_path, values, descending=True) == descending
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        (["10", "9", "-1"], ["-1", "9", "10"]),
+        (["10.5", "9", "9.25"], ["9", "9.25", "10.5"]),
+        (["10", "9", "x"], ["10", "9", "x"]),  # not all numbers: text order
+        (["9007199254740993", "9007199254740992"], ["9007199254740992", "9007199254740993"]),
+    ],
+)
+def test_text_columns_holding_only_numbers_sort_as_numbers(tmp_path: Path, values, expected) -> None:
+    assert [value for _, value in _sorted_values(tmp_path, values, descending=False)] == expected
+
+
+def test_a_late_text_value_prevents_sorting_as_numbers(tmp_path: Path) -> None:
+    ordered = _sorted_values(tmp_path, ["10", "9"] * 600 + ["x"], descending=False)
+    assert [ordered[0][1], ordered[-1][1]] == ["10", "x"]

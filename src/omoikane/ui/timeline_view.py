@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import QModelIndex, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableView, QWidget
 
-from omoikane.models.timeline_model import GROUP_ROLE, ROW_ID_ROLE, TimelineModel
+from omoikane.models.timeline_model import GROUP_ROLE, ROW_ID_ROLE, Sort, TimelineModel
 from omoikane.models.visible_rows_model import VisibleRowsModel
 from omoikane.ui.column_header import DraggableHeaderView
 from omoikane.ui.theme import current_theme, icon
@@ -15,6 +15,7 @@ _ROW_HEIGHT = 26
 _INDENT = 20
 _ARROW_SIZE = 16
 _CELL_PADDING = 30
+_SORT_ARROW_WIDTH = 14
 _MAX_FITTED_WIDTH = 340
 _ROWS_MEASURED = 50
 
@@ -26,11 +27,16 @@ def _semibold(font: QFont) -> QFont:
 
 
 class TimelineView(QTableView):
+    sortRequested = Signal(str)  # raw name of the column whose header was clicked
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._column_widths: dict[str, int] = {}
         self.setHorizontalHeader(DraggableHeaderView(parent=self))
         self.horizontalHeader().setStretchLastSection(True)
+        self.horizontalHeader().sortRequested.connect(
+            lambda section: self.sortRequested.emit(self.model().column_at(section))
+        )
         self.verticalHeader().hide()
         self.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         self.verticalHeader().setDefaultSectionSize(_ROW_HEIGHT)
@@ -59,6 +65,7 @@ class TimelineView(QTableView):
             self.setModel(rows)
             self._column_widths = self._fitted_widths(model)
             self._apply_column_widths()
+            self._update_sort_indicator()
         if previous is not None:
             previous.deleteLater()
 
@@ -68,6 +75,35 @@ class TimelineView(QTableView):
             self._column_widths[self.model().column_at(section)] = self.columnWidth(section)
         self.timeline_model.set_grouping(columns)
         self._apply_column_widths()
+        self._update_sort_indicator()
+
+    def set_sort(self, sort: Sort | None) -> None:
+        """Sort the rows, following the selected record to its new position."""
+        row_id, column = self.current_row_id(), self.currentIndex().column()
+        self.timeline_model.apply_sort(sort)
+        self._update_sort_indicator()
+        if row_id is not None:
+            self.select_record(row_id, column)
+
+    def _update_sort_indicator(self) -> None:
+        sort = self.timeline_model.sort_state
+        columns = [self.model().column_at(section) for section in range(self.model().columnCount())]
+        if sort is None or sort.column not in columns:
+            self.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+        else:
+            order = Qt.SortOrder.DescendingOrder if sort.descending else Qt.SortOrder.AscendingOrder
+            self.horizontalHeader().setSortIndicator(columns.index(sort.column), order)
+
+    def select_record(self, row_id: int, column: int) -> None:
+        """Select and show a record, or select nothing while rows are grouped.
+
+        Its group may be closed then, and has no known position in the grid.
+        """
+        row = None if self.timeline_model.is_grouped else self.timeline_model.locate_row(row_id)
+        index = QModelIndex() if row is None else self.model().index(row, column)
+        self.setCurrentIndex(index)
+        if index.isValid():
+            self.scrollTo(index, QAbstractItemView.ScrollHint.PositionAtCenter)
 
     def current_row_id(self) -> int | None:
         """Id of the selected record; None if there is none, or on a group row."""
@@ -84,7 +120,8 @@ class TimelineView(QTableView):
         for column in range(model.columnCount()):
             title = model.headerData(column, Qt.Orientation.Horizontal)
             content = max((cell_metrics.horizontalAdvance(model.index(r, column).data()) for r in rows), default=0)
-            width = max(header_metrics.horizontalAdvance(title), content) + _CELL_PADDING
+            title_width = header_metrics.horizontalAdvance(title) + _SORT_ARROW_WIDTH
+            width = max(title_width, content) + _CELL_PADDING
             widths[model.column_at(column)] = min(width, _MAX_FITTED_WIDTH)
         return widths
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 from datetime import datetime
 from pathlib import Path
 
@@ -157,6 +158,72 @@ def test_unreadable_csv_shows_an_error(qapp, tmp_path: Path, monkeypatch: pytest
     assert "empty.csv" in messages[0]
     assert window.view_stack.currentWidget() is window.empty_state
     assert qapp.overrideCursor() is None
+
+
+def _click_header(window: MainWindow, column: str) -> None:
+    header = window.grid.horizontalHeader()
+    section = window._model()._display_columns.index(column)
+    center = header.sectionViewportPosition(section) + header.sectionSize(section) // 2
+    QTest.mouseClick(header.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(center, 10))
+
+
+def test_clicking_a_header_cycles_the_sort_and_follows_the_selection(window: MainWindow) -> None:
+    window.resize(1200, 800)
+    window.show()
+    header, rows = window.grid.horizontalHeader(), window.grid.model()
+    window.grid.setCurrentIndex(rows.index(5, 0))
+    selected = rows.index(5, 0).data()
+    in_file_order = [rows.index(row, 0).data() for row in range(20)]
+
+    _click_header(window, "FileName")
+    assert header.sortIndicatorOrder() == Qt.SortOrder.AscendingOrder
+    _click_header(window, "FileName")
+    assert header.sortIndicatorOrder() == Qt.SortOrder.DescendingOrder
+    assert "sorted by File Name, descending" in window.statusBar().currentMessage()
+    assert rows.index(0, 0).data() == "304"
+    assert window.grid.currentIndex().data() == selected
+
+    _click_header(window, "FileName")
+    assert header.sortIndicatorSection() == -1
+    assert [rows.index(row, 0).data() for row in range(20)] == in_file_order
+    assert window.grid.currentIndex().data() == selected
+
+
+def test_sort_indicator_follows_its_column_when_grouping(window: MainWindow) -> None:
+    window._on_sort_requested("FileName")
+    window._on_grouping_requested("ParentPath")
+    section = window.grid.horizontalHeader().sortIndicatorSection()
+    assert window.grid.model().column_at(section) == "FileName"
+
+
+def test_export_writes_the_displayed_rows(window: MainWindow, tmp_path: Path, monkeypatch) -> None:
+    out = tmp_path / "out.csv"
+    monkeypatch.setattr("omoikane.ui.main_window.QFileDialog.getSaveFileName", lambda *args: (str(out), ""))
+    _add_filter(window, "Extension", FilterOperator.EQUALS, "docx")
+    window._on_sort_requested("Created0x10")
+    window._on_grouping_requested("ParentPath")
+
+    window.export_action.trigger()
+
+    with out.open(encoding="utf-8-sig", newline="") as f:
+        exported = list(csv.DictReader(f))
+    created = [row["Created0x10"] for row in exported]
+    assert len(exported) == DOCX_ROWS
+    assert {row["Extension"] for row in exported} == {"docx"}
+    assert created == sorted(created)
+    assert "Exported 32 rows" in window.statusBar().currentMessage()
+
+
+def test_export_errors_are_reported(window: MainWindow, monkeypatch) -> None:
+    messages = []
+    monkeypatch.setattr("omoikane.ui.main_window.QFileDialog.getSaveFileName", lambda *args: (str(SAMPLE_CSV), ""))
+    monkeypatch.setattr(QMessageBox, "critical", lambda _parent, _title, text: messages.append(text))
+    window.export_action.trigger()
+    assert "being analyzed" in messages[0]
+
+
+def test_export_needs_an_open_file(qapp) -> None:
+    assert not MainWindow().export_action.isEnabled()
 
 
 def test_groups_expand_with_mouse_and_keyboard(window: MainWindow) -> None:

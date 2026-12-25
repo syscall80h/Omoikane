@@ -456,3 +456,42 @@ def test_locate_row_in_a_filtered_view() -> None:
     assert model.locate_row(row_id) == 7
     model.set_filters(FilterSet(column_filters=[ColumnFilter("Extension", FilterOperator.EQUALS, "pdf")]))
     assert model.locate_row(row_id) is None
+
+
+def _column(model: TimelineModel, name: str, parent: QModelIndex = QModelIndex()) -> list[str]:
+    section = model._display_columns.index(name)
+    return [model.data(model.index(row, section, parent)) for row in range(model.rowCount(parent))]
+
+
+def test_sort_applies_to_the_filtered_rows() -> None:
+    model = _model()
+    model.apply_sort(model.find_sort("Created0x10", descending=True))
+    everything = _column(model, "Created0x10")
+    assert everything == sorted(everything, reverse=True)
+
+    # Filtering keeps the sort, whichever comes first.
+    model.set_filters(FilterSet(column_filters=[ColumnFilter("Extension", FilterOperator.EQUALS, "docx")]))
+    docx = _column(model, "Created0x10")
+    assert len(docx) == 32
+    assert docx == sorted(docx, reverse=True)
+    assert set(_column(model, "Extension")) == {"docx"}
+
+    row_id = model.data(model.index(4, 0), ROW_ID_ROLE)
+    assert model.locate_row(row_id) == 4
+
+    model.apply_sort(None)
+    entries = [int(value) for value in _column(model, "EntryNumber")]
+    assert entries == sorted(entries)
+
+
+def test_sort_applies_within_each_group() -> None:
+    model = _model()
+    model.set_grouping(["Extension"])
+    labels = [model.data(model.index(row, 0)) for row in range(model.rowCount())]
+    group_index = model.index(3, 0)
+    unsorted = _column(model, "FileSize", group_index)
+
+    model.apply_sort(model.find_sort("FileSize", descending=False))
+
+    assert _column(model, "FileSize", group_index) == sorted(unsorted, key=int)
+    assert [model.data(model.index(row, 0)) for row in range(model.rowCount())] == labels

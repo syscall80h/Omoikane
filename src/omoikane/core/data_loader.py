@@ -28,11 +28,16 @@ ROW_ID_COLUMN = "_row_id"
 
 # Part of the cache key: bump whenever the way a CSV is converted changes, so
 # Parquet files written by an older version are not reused.
-_CACHE_VERSION = 2
+_CACHE_VERSION = 3
 
 CACHE_MAX_AGE_DAYS = 7
 
 GROUP_COUNT_COLUMN = "_count"
+
+# Small Parquet pages and row groups: the rows of a sorted view are scattered
+# over the whole file, and any page holding one of them has to be decompressed.
+_PAGE_BYTES = 8 * 1024
+_ROW_GROUP_ROWS = 32 * 1024
 
 
 def _cache_dir() -> Path:
@@ -104,7 +109,7 @@ def _ensure_parquet_cache(csv_path: Path, tool_type: ToolType) -> Path:
     # never leave a partial Parquet file that a later load would trust.
     partial_path = parquet_path.with_name(f"{parquet_path.name}.{os.getpid()}.partial")
     try:
-        lf.sink_parquet(partial_path)
+        lf.sink_parquet(partial_path, data_page_size=_PAGE_BYTES, row_group_size=_ROW_GROUP_ROWS)
         partial_path.replace(parquet_path)
     finally:
         partial_path.unlink(missing_ok=True)
@@ -126,13 +131,41 @@ def matching_row_ids(lazy_frame: pl.LazyFrame, expr: pl.Expr) -> pl.Series:
 
 
 def rows_by_id(lazy_frame: pl.LazyFrame, row_ids: pl.Series) -> pl.DataFrame:
-    """Fetch the rows carrying `row_ids` (ascending), and nothing else."""
+    """Fetch the rows carrying `row_ids`, in that order. Meant for small windows."""
     if row_ids.is_empty():
         return lazy_frame.head(0).collect()
     row_id = pl.col(ROW_ID_COLUMN)
     # The bounds are redundant, but let Polars skip whole Parquet row groups.
-    in_range = row_id.is_between(row_ids[0], row_ids[-1])
-    return lazy_frame.filter(in_range & row_id.is_in(row_ids.implode())).collect()
+    in_range = row_id.is_between(row_ids.min(), row_ids.max())
+    rows = lazy_frame.filter(in_range & row_id.is_in(row_ids.implode())).collect()
+    return row_ids.to_frame().join(rows, on=ROW_ID_COLUMN, how="left", maintain_order="left")
+
+
+def sorted_row_ids(lazy_frame: pl.LazyFrame, column: str, descending: bool) -> pl.Series:
+    """Ids of all rows, ordered by `column`.
+
+    Rows with equal values stay in file order, and empty values come last in
+    both directions. `lazy_frame` must be the whole timeline.
+    """
+    values = _as_numbers(lazy_frame.select(column).collect().to_series())
+    order = pl.arg_sort_by(column, descending=descending, nulls_last=True, maintain_order=True)
+    # Rows are numbered from 0 in file order: a row's position is its id.
+    return values.to_frame().select(order.cast(pl.UInt32).alias(ROW_ID_COLUMN)).to_series()
+
+
+def _as_numbers(values: pl.Series) -> pl.Series:
+    """Convert a text column holding only numbers, so that 9 sorts before 10."""
+    if values.dtype != pl.Utf8:
+        return values
+    for dtype in (pl.Int64, pl.Float64):
+        # Most text columns are ruled out by their first values.
+        for candidate in (values.head(1000), values):
+            numbers = candidate.cast(dtype, strict=False)
+            if numbers.null_count() != candidate.null_count():
+                break
+        else:
+            return numbers
+    return values
 
 
 def group_counts(lazy_frame: pl.LazyFrame, column: str) -> pl.DataFrame:

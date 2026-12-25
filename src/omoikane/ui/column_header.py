@@ -1,4 +1,4 @@
-"""Drag & drop grouping: draggable column headers + a group box drop target.
+"""Column headers (click to sort, drag to group) and the group box drop target.
 
 Dragging a header section out of DraggableHeaderView (a small pixmap with
 the column name follows the cursor, via QDrag.setPixmap) and dropping it on
@@ -27,6 +27,9 @@ from omoikane.ui.theme import current_theme, icon
 
 COLUMN_MIME_TYPE = "application/x-omoikane-column"
 
+_SORT_ARROW_SIZE = 12
+_SORT_ARROW_MARGIN = 8
+
 
 def _column_drag_pixmap(text: str, font) -> QPixmap:
     metrics = QFontMetrics(font)
@@ -51,6 +54,8 @@ def _column_drag_pixmap(text: str, font) -> QPixmap:
 
 
 class DraggableHeaderView(QHeaderView):
+    sortRequested = Signal(int)  # section that was clicked
+
     def __init__(self, orientation: Qt.Orientation = Qt.Orientation.Horizontal, parent: QWidget | None = None) -> None:
         super().__init__(orientation, parent)
         self.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
@@ -61,18 +66,17 @@ class DraggableHeaderView(QHeaderView):
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             self._press_pos = event.position().toPoint()
-            self._press_section = self.logicalIndexAt(self._press_pos)
+            is_over_resize_handle = self.cursor().shape() == Qt.CursorShape.SplitHCursor
+            self._press_section = -1 if is_over_resize_handle else self.logicalIndexAt(self._press_pos)
             self._dragging = False
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
-        is_over_resize_handle = self.cursor().shape() == Qt.CursorShape.SplitHCursor
         if (
             self._press_pos is not None
             and event.buttons() & Qt.MouseButton.LeftButton
             and not self._dragging
             and self._press_section >= 0
-            and not is_over_resize_handle
         ):
             distance = (event.position().toPoint() - self._press_pos).manhattanLength()
             if distance >= QApplication.startDragDistance():
@@ -81,10 +85,32 @@ class DraggableHeaderView(QHeaderView):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
+        section = self._press_section
+        released_on = self.logicalIndexAt(event.position().toPoint())
+        is_click = section >= 0 and section == released_on and not self._dragging
         self._press_pos = None
         self._press_section = -1
         self._dragging = False
         super().mouseReleaseEvent(event)
+        if is_click:
+            self.sortRequested.emit(section)
+
+    def paintSection(self, painter: QPainter, rect: QRect, section: int) -> None:
+        # Qt's own indicator is always on the right, over the end of the
+        # right-aligned titles: draw it on the side the title leaves free.
+        painter.save()
+        super().paintSection(painter, rect, section)
+        painter.restore()
+        if section != self.sortIndicatorSection():
+            return
+        alignment = self.model().headerData(section, self.orientation(), Qt.ItemDataRole.TextAlignmentRole)
+        if alignment is not None and alignment & Qt.AlignmentFlag.AlignRight:
+            x = rect.left() + _SORT_ARROW_MARGIN
+        else:
+            x = rect.right() - _SORT_ARROW_MARGIN - _SORT_ARROW_SIZE
+        y = rect.center().y() - _SORT_ARROW_SIZE // 2
+        name = "arrow-up" if self.sortIndicatorOrder() == Qt.SortOrder.AscendingOrder else "arrow-down"
+        icon(name).paint(painter, QRect(x, y, _SORT_ARROW_SIZE, _SORT_ARROW_SIZE))
 
     def _start_drag(self, section: int) -> None:
         model = self.model()

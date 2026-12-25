@@ -47,12 +47,16 @@ from omoikane.core.data_loader import (
     group_counts,
     matching_row_ids,
     rows_by_id,
+    sorted_row_ids,
     window_slice,
 )
 from omoikane.core.filters import FilterSet, build_expression
 from omoikane.core.schema_mapping import get_dtype_overrides
 
 WINDOW_SIZE = 200
+# Rows of a sorted view are scattered over the file. Finding them is what takes
+# time, not reading them, so fetch more at once.
+SORTED_WINDOW_SIZE = 1000
 ROW_ID_ROLE = Qt.ItemDataRole.UserRole + 1
 # On group rows only: a (friendly column name, value, row count) tuple.
 GROUP_ROLE = Qt.ItemDataRole.UserRole + 2
@@ -67,6 +71,14 @@ def friendly_column_name(column: str) -> str:
     digit, so "Created0x10" stays as-is (matches EZ Tools' own convention).
     """
     return _CAMEL_CASE_BOUNDARY.sub(" ", column)
+
+
+@dataclass(frozen=True)
+class Sort:
+    column: str
+    descending: bool
+    order: pl.Series = field(repr=False)  # ids of all rows of the file, sorted
+    rank: pl.Series = field(repr=False)  # position in `order` of each row id
 
 
 @dataclass
@@ -99,6 +111,7 @@ class TimelineModel(QAbstractItemModel):
         self._filters = FilterSet()
         # Ids of the rows matching the filters, or None when there are none.
         self._matches: pl.Series | None = None
+        self._sort: Sort | None = None
         self._row_count = timeline_data.row_count()
         self._numeric_columns = get_dtype_overrides(timeline_data.tool_type).keys()
 
@@ -112,7 +125,7 @@ class TimelineModel(QAbstractItemModel):
         # Keyed by parent node id (or _TOP_LEVEL): every child group value
         # with its row count.
         self._group_child_counts: dict[int, pl.DataFrame] = {}
-        # Keyed by the *last-level* group node id: ids of that group's rows.
+        # Keyed like _leaf_windows: ids of the group's rows, in display order.
         self._leaf_row_ids: dict[int, pl.Series] = {}
         # Keyed by the *last-level* group node id (or _TOP_LEVEL in flat
         # mode): windowed leaf rows.
@@ -295,12 +308,13 @@ class TimelineModel(QAbstractItemModel):
             if offset <= row < offset + window.height:
                 return cached
 
-        new_offset = max(0, row - WINDOW_SIZE // 2)
+        size = WINDOW_SIZE if self._sort is None else SORTED_WINDOW_SIZE
+        new_offset = max(0, row - size // 2)
         row_ids = self._leaf_ids(parent_node_id)
         if row_ids is None:
-            window = window_slice(self._base_lazy_frame, new_offset, WINDOW_SIZE)
+            window = window_slice(self._base_lazy_frame, new_offset, size)
         else:
-            window = rows_by_id(self._base_lazy_frame, row_ids.slice(new_offset, WINDOW_SIZE))
+            window = rows_by_id(self._base_lazy_frame, row_ids.slice(new_offset, size))
         fetched = (new_offset, window)
         self._leaf_windows[parent_node_id] = fetched
         return fetched
@@ -308,16 +322,27 @@ class TimelineModel(QAbstractItemModel):
     def _leaf_ids(self, parent_node_id: int) -> pl.Series | None:
         """Ids of the rows under a last-level group, or of all rows in flat mode.
 
-        None means every row of the file.
+        In display order. None means every row, in file order.
         """
-        if parent_node_id == self._TOP_LEVEL:
+        if parent_node_id == self._TOP_LEVEL and self._sort is None:
             return self._matches
         row_ids = self._leaf_row_ids.get(parent_node_id)
         if row_ids is None:
-            lazy_frame, _, _ = self._scope(parent_node_id)
-            row_ids = lazy_frame.select(ROW_ID_COLUMN).collect()[ROW_ID_COLUMN].sort()
+            row_ids = self._sorted_leaf_ids(parent_node_id)
             self._leaf_row_ids[parent_node_id] = row_ids
         return row_ids
+
+    def _sorted_leaf_ids(self, parent_node_id: int) -> pl.Series:
+        if parent_node_id != self._TOP_LEVEL:
+            lazy_frame, _, _ = self._scope(parent_node_id)
+            row_ids = lazy_frame.select(ROW_ID_COLUMN).collect()[ROW_ID_COLUMN]
+        elif self._matches is not None:
+            row_ids = self._matches
+        else:
+            return self._sort.order
+        if self._sort is None:
+            return row_ids.sort()
+        return row_ids.gather(self._sort.rank.gather(row_ids).arg_sort())
 
     # -- filtering --------------------------------------------------------
 
@@ -360,12 +385,46 @@ class TimelineModel(QAbstractItemModel):
         single top-level row per record, so this always returns a position
         relative to the flat view regardless of grouping.
         """
-        if self._matches is None:
+        row_ids = self._leaf_ids(self._TOP_LEVEL)
+        if row_ids is None:
             # Ids number the rows of the file from 0.
             return row_id if 0 <= row_id < self._row_count else None
-        position = self._matches.search_sorted(row_id, side="left")
-        found = position < self._matches.len() and self._matches[position] == row_id
-        return position if found else None
+        return row_ids.index_of(row_id)
+
+    # -- sorting ------------------------------------------------------------
+
+    @property
+    def sort_state(self) -> Sort | None:
+        return self._sort
+
+    def find_sort(self, column: str, descending: bool) -> Sort:
+        """Work out the row order for apply_sort().
+
+        This is the slow part of sorting. It changes nothing on the model, so
+        it can run in another thread.
+        """
+        order = sorted_row_ids(self._base_lazy_frame, column, descending)
+        return Sort(column, descending, order, rank=order.arg_sort())
+
+    def apply_sort(self, sort: Sort | None) -> None:
+        """Order rows by `sort` (within each group), or as in the file if None.
+
+        Groups themselves stay sorted by value, so only the contents of rows
+        change: this is a layout change rather than a reset, and open groups
+        stay open.
+        """
+        self.layoutAboutToBeChanged.emit()
+        self._sort = sort
+        self._leaf_row_ids = {}
+        self._leaf_windows = {}
+        self.layoutChanged.emit()
+
+    def displayed_row_ids(self) -> pl.Series | None:
+        """Ids of the rows matching the filters, sorted, regardless of grouping.
+
+        None means every row, in file order.
+        """
+        return self._leaf_ids(self._TOP_LEVEL)
 
     # -- grouping -----------------------------------------------------------
 

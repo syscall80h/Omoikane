@@ -1,11 +1,11 @@
 # Omoikane
 
 A desktop viewer for forensic timelines. Open a CSV exported by
-[MFTECmd](https://github.com/EricZimmerman/MFTECmd), then filter it and group it
-by any column to find what matters.
+[MFTECmd](https://github.com/EricZimmerman/MFTECmd), then filter, sort and group
+it by any column to find what matters, and export the result.
 
 Omoikane is inspired by Eric Zimmerman's Timeline Explorer and aims to go further,
-starting with file size: a 10-million-row, 4 GB CSV takes about 12 seconds to open
+starting with file size: a 10-million-row, 4 GB CSV takes about 15 seconds to open
 the first time, then opens instantly and scrolls smoothly. It is written in
 Python with [Qt](https://doc.qt.io/qtforpython-6/) for the interface and
 [Polars](https://pola.rs) for the queries.
@@ -42,6 +42,17 @@ On a minimal Linux install, Qt may fail to start with an error about
 Regexes use [Rust's syntax](https://docs.rs/regex/latest/regex/#syntax), which has
 no look-around or backreferences.
 
+### Sort
+
+Click a column header to sort by it, again to reverse the order, and a third time to
+return to the order of the file. The selected row stays selected and in view: find
+an event with a filter, clear it with `Ctrl+E`, then sort by date to see what
+happened just before and after.
+
+Empty values always come last. Columns that contain only numbers sort as numbers;
+other values sort as text, which is chronological for dates written like
+`2019-04-08 04:47:06`. While rows are grouped, sorting applies inside each group.
+
 ### Group
 
 Drag a column header to the box above the grid to group by that column. Drag more
@@ -51,12 +62,18 @@ Click a group's arrow or double-click it to open it, or use the Left and Right k
 Remove a level with its close button, or double-click the empty part of the box to
 remove them all.
 
+### Export
+
+**File → Export Rows to CSV...** (`Ctrl+S`) writes the rows matching the current
+filters, in the current sort order, with all their columns. Grouping does not affect
+the export. The file being analyzed cannot be overwritten.
+
 ## Supported files
 
 | File | Support |
 | --- | --- |
-| MFTECmd `$MFT` CSV | Recognized from its headers. Numbers sort as numbers, and date ranges are offered on timestamp columns. |
-| Any other comma-separated UTF-8 CSV | Every column is treated as text, so groups sort alphabetically. Date ranges work on values like `2019-04-08 04:47:06.709570`. |
+| MFTECmd `$MFT` CSV | Recognized from its headers. Date ranges are offered on timestamp columns. |
+| Any other comma-separated UTF-8 CSV | Every column is treated as text, so groups are listed alphabetically. Date ranges work on values like `2019-04-08 04:47:06.709570`. |
 
 ## Your evidence
 
@@ -79,7 +96,9 @@ They are stored here:
 
 ## Current limitations
 
-- Rows cannot be sorted by clicking a column header, and results cannot be exported.
+- Only one column can be sorted at a time.
+- A sorted export takes about 7 seconds per million rows on a 10-million-row file,
+  and cannot be cancelled. Unsorted, it takes about 1 second per million rows.
 - Searching all columns reads the whole file: about 6 seconds for 10 million rows.
 - Grouping by a column where almost every value is different freezes the window
   while groups are counted: about 4 seconds for 10 million rows.
@@ -94,7 +113,7 @@ The tests do not need a display.
 
 | Path | Contents |
 | --- | --- |
-| `src/omoikane/core` | CSV loading, Parquet cache, format detection, filter expressions |
+| `src/omoikane/core` | CSV loading, Parquet cache, format detection, filter expressions, CSV export |
 | `src/omoikane/models` | Qt models that fetch rows and groups in small windows |
 | `src/omoikane/ui` | Main window, filter bar, grouping box, grid and theme |
 

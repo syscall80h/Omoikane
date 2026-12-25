@@ -38,6 +38,9 @@ class VisibleRowsModel(QAbstractTableModel):
         self.timeline_model = timeline_model
         timeline_model.modelAboutToBeReset.connect(self.beginResetModel)
         timeline_model.modelReset.connect(self._on_source_reset)
+        # Sorting changes what rows contain, not which ones are visible.
+        timeline_model.layoutAboutToBeChanged.connect(self.layoutAboutToBeChanged)
+        timeline_model.layoutChanged.connect(self.layoutChanged)
         self._rebuild()
 
     def _rebuild(self) -> None:
