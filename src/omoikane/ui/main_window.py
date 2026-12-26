@@ -30,7 +30,7 @@ from omoikane.ui.filter_bar import FilterBar
 from omoikane.ui.shortcuts import install_clear_filters_shortcut
 from omoikane.ui.timeline_view import TimelineView
 
-_TOOL_LABELS = {ToolType.MFTECMD: "MFTECmd", ToolType.UNKNOWN: "Generic CSV"}
+_TOOL_LABELS = {ToolType.MFTECMD: "MFTECmd", ToolType.PLASO: "Super timeline", ToolType.UNKNOWN: "Generic CSV"}
 
 
 class MainWindow(QMainWindow):

@@ -50,8 +50,9 @@ from omoikane.core.data_loader import (
     sorted_row_ids,
     window_slice,
 )
+from omoikane.core.event_category import event_category
 from omoikane.core.filters import FilterSet, build_expression
-from omoikane.core.schema_mapping import get_dtype_overrides
+from omoikane.core.schema_mapping import ToolType, get_dtype_overrides
 
 WINDOW_SIZE = 200
 # Rows of a sorted view are scattered over the file. Finding them is what takes
@@ -60,6 +61,9 @@ SORTED_WINDOW_SIZE = 1000
 ROW_ID_ROLE = Qt.ItemDataRole.UserRole + 1
 # On group rows only: a (friendly column name, value, row count) tuple.
 GROUP_ROLE = Qt.ItemDataRole.UserRole + 2
+# On the rows of a super timeline only: the value of the EventCategory (Qt loses the
+# type of the enum), or None.
+CATEGORY_ROLE = Qt.ItemDataRole.UserRole + 3
 
 _CAMEL_CASE_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 
@@ -114,6 +118,8 @@ class TimelineModel(QAbstractItemModel):
         self._sort: Sort | None = None
         self._row_count = timeline_data.row_count()
         self._numeric_columns = get_dtype_overrides(timeline_data.tool_type).keys()
+
+        self._has_categories = timeline_data.tool_type is ToolType.PLASO
 
         self._group_columns: list[str] = []
         self._display_columns: list[str] = list(timeline_data.columns)
@@ -196,6 +202,10 @@ class TimelineModel(QAbstractItemModel):
         if self._is_group_node(index):
             return self._group_node_data(index, role)
         return self._leaf_data(index, role)
+
+    @property
+    def has_categories(self) -> bool:
+        return self._has_categories
 
     # -- node registry --------------------------------------------------------
 
@@ -287,6 +297,11 @@ class TimelineModel(QAbstractItemModel):
 
         if role == ROW_ID_ROLE:
             return self._leaf_cell(row, ROW_ID_COLUMN, parent_node_id)
+        if role == CATEGORY_ROLE:
+            if not self._has_categories:
+                return None
+            category = event_category(self._leaf_cell(row, "parser", parent_node_id))
+            return None if category is None else category.value
         if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole):
             column_name = self._display_columns[index.column()]
             value = self._leaf_cell(row, column_name, parent_node_id)

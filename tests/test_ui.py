@@ -10,11 +10,13 @@ from PySide6.QtGui import QDropEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMessageBox, QToolButton
 
+from omoikane.core.event_category import EventCategory
 from omoikane.core.filters import FilterOperator
+from omoikane.models.timeline_model import CATEGORY_ROLE, GROUP_ROLE
 from omoikane.ui.column_header import COLUMN_MIME_TYPE
 from omoikane.ui.main_window import MainWindow
 from omoikane.ui.shortcuts import _clear_filters_keep_selection
-from omoikane.ui.theme import DARK, LIGHT
+from omoikane.ui.theme import DARK, LIGHT, apply_theme, current_theme
 
 SAMPLE_CSV = Path(__file__).parent.parent / "testdata" / "sample_mftecmd.csv"
 DOCX_ROWS = 32
@@ -277,7 +279,11 @@ def _contrast(first: str, second: str) -> float:
 @pytest.mark.parametrize("theme", [LIGHT, DARK], ids=["light", "dark"])
 def test_text_contrast_meets_wcag_aa(theme) -> None:
     pairs = {
-        "text": (theme.text, [theme.shell, theme.surface, theme.stripe, theme.band, theme.selection]),
+        "text": (
+            theme.text,
+            [theme.shell, theme.surface, theme.stripe, theme.band, theme.selection]
+            + [getattr(theme, category.value) for category in EventCategory],
+        ),
         "muted": (theme.muted, [theme.shell, theme.surface, theme.band, theme.selection]),
         "danger": (theme.danger, [theme.shell]),
         "on_accent": (theme.on_accent, [theme.accent]),
@@ -289,3 +295,70 @@ def test_text_contrast_meets_wcag_aa(theme) -> None:
         if _contrast(color, background) < 4.5
     }
     assert failures == {}
+
+
+SUPER_TIMELINE_ROWS = [
+    ("mft", None),
+    ("winreg/bam", "execution"),
+    ("lnk/shell_items", "opening"),
+    ("sqlite/chrome_27_history", "web"),
+    ("winevtx", "event_log"),
+    ("winreg/winreg_default", "registry"),
+]
+
+
+@pytest.fixture
+def styled_app(qapp):
+    # The stylesheet decides whether the colors of rows are visible.
+    apply_theme(qapp)
+    yield qapp
+    qapp.setStyleSheet("")
+
+
+def _load_super_timeline(tmp_path: Path) -> MainWindow:
+    path = tmp_path / "supertimeline.csv"
+    lines = ["datetime,timestamp_desc,source,source_long,message,parser,display_name,tag"]
+    lines += [f"2026-01-01T00:00:0{i}+00:00,d,S,L,m,{parser},f,-" for i, (parser, _) in enumerate(SUPER_TIMELINE_ROWS)]
+    path.write_text("\n".join(lines) + "\n")
+    window = MainWindow()
+    window.load_csv(str(path))
+    window.resize(1200, 700)
+    window.show()
+    return window
+
+
+def _row_color(window: MainWindow, row: int, offset: int = 3) -> str:
+    """Color in the padding of the second cell, where there is no text."""
+    grid = window.grid
+    image = grid.viewport().grab().toImage()
+    ratio = image.devicePixelRatio()
+    x, y = grid.columnViewportPosition(1) + 2, grid.rowViewportPosition(row) + offset
+    return image.pixelColor(int(x * ratio), int(y * ratio)).name()
+
+
+def test_rows_of_super_timeline_are_colored_by_category(styled_app, tmp_path: Path) -> None:
+    window = _load_super_timeline(tmp_path)
+    theme = current_theme()
+    expected = [getattr(theme, category) if category else theme.surface for _, category in SUPER_TIMELINE_ROWS]
+    assert [_row_color(window, row) for row in range(len(expected))] == expected
+
+    window.grid.selectRow(1)
+    assert _row_color(window, 1) == theme.selection
+    assert _row_color(window, 1, offset=0) == theme.accent
+
+
+def test_colors_remain_when_grouped_by_parser(styled_app, tmp_path: Path) -> None:
+    window = _load_super_timeline(tmp_path)
+    window.grid.set_grouping(["parser"])
+    rows = window.grid.model()
+    group = next(row for row in range(rows.rowCount()) if rows.index(row, 0).data(GROUP_ROLE)[1] == "winreg/bam")
+    assert rows.index(group, 0).data(CATEGORY_ROLE) is None
+    rows.set_expanded(group, True)
+    assert _row_color(window, group + 1) == current_theme().execution
+
+
+def test_other_files_are_not_colored(styled_app, window: MainWindow) -> None:
+    assert window.grid.model().index(0, 0).data(CATEGORY_ROLE) is None
+    window.show()
+    window.grid.selectRow(0)
+    assert _row_color(window, 0, offset=0) == current_theme().selection

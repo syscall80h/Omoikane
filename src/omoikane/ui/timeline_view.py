@@ -4,9 +4,17 @@ from __future__ import annotations
 
 from PySide6.QtCore import QModelIndex, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
-from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableView, QWidget
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QHeaderView,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
+    QTableView,
+    QWidget,
+)
 
-from omoikane.models.timeline_model import GROUP_ROLE, ROW_ID_ROLE, Sort, TimelineModel
+from omoikane.models.timeline_model import CATEGORY_ROLE, GROUP_ROLE, ROW_ID_ROLE, Sort, TimelineModel
 from omoikane.models.visible_rows_model import VisibleRowsModel
 from omoikane.ui.column_header import DraggableHeaderView
 from omoikane.ui.theme import current_theme, icon
@@ -18,6 +26,7 @@ _CELL_PADDING = 30
 _SORT_ARROW_WIDTH = 14
 _MAX_FITTED_WIDTH = 340
 _ROWS_MEASURED = 50
+_SELECTION_LINE = 2
 
 
 def _semibold(font: QFont) -> QFont:
@@ -26,12 +35,30 @@ def _semibold(font: QFont) -> QFont:
     return result
 
 
+class _EventDelegate(QStyledItemDelegate):
+    """Colors the rows of a super timeline by the category of the event."""
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
+        category = index.data(CATEGORY_ROLE)
+        if category is not None:
+            # Not with BackgroundRole, which the "::item" rule of the stylesheet
+            # disables. The style paints the selection over it.
+            painter.fillRect(option.rect, QColor(getattr(current_theme(), category)))
+        super().paint(painter, option, index)
+        if option.state & QStyle.StateFlag.State_Selected and self.parent().timeline_model.has_categories:
+            # The background of the selection is hard to tell from that of a category.
+            accent, rect = QColor(current_theme().accent), option.rect
+            painter.fillRect(rect.x(), rect.y(), rect.width(), _SELECTION_LINE, accent)
+            painter.fillRect(rect.x(), rect.bottom() + 1 - _SELECTION_LINE, rect.width(), _SELECTION_LINE, accent)
+
+
 class TimelineView(QTableView):
     sortRequested = Signal(str)  # raw name of the column whose header was clicked
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._column_widths: dict[str, int] = {}
+        self.setItemDelegate(_EventDelegate(self))
         self.setHorizontalHeader(DraggableHeaderView(parent=self))
         self.horizontalHeader().setStretchLastSection(True)
         self.horizontalHeader().sortRequested.connect(

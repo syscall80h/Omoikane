@@ -73,7 +73,24 @@ the export. The file being analyzed cannot be overwritten.
 | File | Support |
 | --- | --- |
 | MFTECmd `$MFT` CSV | Recognized from its headers. Date ranges are offered on timestamp columns. |
+| Super timeline of [RSTimeline](https://github.com/syscall80h/RSTimeline) or Plaso (`psort -o dynamic`) | Recognized from its headers. Rows are colored by type of artifact. |
 | Any other comma-separated UTF-8 CSV | Every column is treated as text, so groups are listed alphabetically. Date ranges work on values like `2019-04-08 04:47:06.709570`. |
+
+### Colors of a super timeline
+
+The color depends on the `parser` column:
+
+| Color | Artifacts |
+| --- | --- |
+| Red | Program execution: Prefetch, Amcache, AppCompatCache, BAM, UserAssist, SRUM, Windows Timeline |
+| Green | Opened files and folders: LNK files, jump lists, OLE files, shellbags, MRU lists |
+| Orange | Web browsers: history, cookies, cache, downloads, typed URLs |
+| Blue | Windows event logs |
+| Purple | Other registry keys |
+| None | File system (`$MFT`, `$J`, file times) and everything else |
+
+The categories are defined in `src/omoikane/core/event_category.py`, their colors in
+`src/omoikane/ui/theme.py`.
 
 ## Your evidence
 

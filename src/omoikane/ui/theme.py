@@ -32,6 +32,11 @@ class Theme:
     on_accent: str
     selection: str
     danger: str
+    execution: str  # rows of a super timeline, named after the values of EventCategory
+    opening: str
+    web: str
+    event_log: str
+    registry: str
 
 
 LIGHT = Theme(
@@ -47,6 +52,11 @@ LIGHT = Theme(
     on_accent="#ffffff",
     selection="#cfe3ee",
     danger="#b23a12",
+    execution="#fbdcdc",
+    opening="#d9f0dc",
+    web="#fde6c8",
+    event_log="#d8e6fb",
+    registry="#e9def8",
 )
 
 DARK = Theme(
@@ -62,6 +72,11 @@ DARK = Theme(
     on_accent="#ffffff",
     selection="#1f4a61",
     danger="#ff9068",
+    execution="#54282c",
+    opening="#1f4429",
+    web="#533a17",
+    event_log="#1e3760",
+    registry="#402c5c",
 )
 
 _STYLESHEET = Template("""

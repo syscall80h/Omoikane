@@ -1,4 +1,4 @@
-"""Detection of EZ Tools CSV formats by header inspection."""
+"""Detection of EZ Tools and super timeline CSV formats by header inspection."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import polars as pl
 
 class ToolType(str, Enum):
     MFTECMD = "mftecmd"
+    PLASO = "plaso"
     UNKNOWN = "unknown"
 
 
@@ -72,6 +73,11 @@ _MFTECMD_SIGNATURE_COLUMNS: frozenset[str] = frozenset(
     }
 )
 
+# Default columns of Plaso's `psort -o dynamic`, which RSTimeline also writes.
+_PLASO_SIGNATURE_COLUMNS: frozenset[str] = frozenset(
+    {"datetime", "timestamp_desc", "source", "source_long", "message", "parser"}
+)
+
 # Timestamp columns (stored as raw Utf8 in the Parquet cache, see
 # MFTECMD_DTYPES below), eligible for date-range filtering.
 MFTECMD_DATE_COLUMNS: frozenset[str] = frozenset(
@@ -109,10 +115,12 @@ MFTECMD_DTYPES: dict[str, pl.DataType] = {
 
 
 def detect_schema(headers: Iterable[str]) -> ToolType:
-    """Identify the EZ Tools format that produced a CSV from its header row."""
+    """Identify the format of the tool that produced a CSV from its header row."""
     header_set = set(headers)
     if _MFTECMD_SIGNATURE_COLUMNS.issubset(header_set):
         return ToolType.MFTECMD
+    if _PLASO_SIGNATURE_COLUMNS.issubset(header_set):
+        return ToolType.PLASO
     return ToolType.UNKNOWN
 
 
