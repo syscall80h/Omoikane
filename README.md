@@ -167,7 +167,7 @@ uv run pytest
 The tests do not need a display.
 
 Every push to `main` publishes a release: GitHub Actions runs the tests, builds the
-Windows and Linux applications, and tags them `v0.1.1`, `v0.1.2` and so on
+Windows and Linux applications, and tags them `v2.0.1`, `v2.0.2` and so on
 (`.github/workflows/release.yml`). Nothing is published if a test fails.
 
 To build the application for the system you are on, in `dist/omoikane`:
@@ -185,3 +185,9 @@ uv run pyinstaller --noconfirm --windowed --name omoikane --collect-data omoikan
 To support another tool's CSV, add it to `src/omoikane/core/schema_mapping.py`
 (signature headers, numeric columns, date columns), then give it a display name in
 `_TOOL_LABELS` in `src/omoikane/ui/main_window.py`.
+
+## License
+
+Omoikane is under the [Apache License 2.0](LICENSE). The applications also contain
+[Qt](https://doc.qt.io/qtforpython-6/licenses.html), under the LGPL version 3, and
+[Polars](https://github.com/pola-rs/polars/blob/main/LICENSE), under the MIT license.
