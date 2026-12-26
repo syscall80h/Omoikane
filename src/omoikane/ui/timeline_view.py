@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QModelIndex, QRect, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
+from PySide6.QtCore import QModelIndex, QPoint, QRect, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QHeaderView,
     QStyle,
     QStyledItemDelegate,
@@ -14,9 +15,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from omoikane.models.timeline_model import CATEGORY_ROLE, GROUP_ROLE, ROW_ID_ROLE, Sort, TimelineModel
+from omoikane.models.timeline_model import (
+    CATEGORY_ROLE,
+    GROUP_ROLE,
+    ROW_ID_ROLE,
+    Sort,
+    TimelineModel,
+    friendly_column_name,
+)
 from omoikane.models.visible_rows_model import VisibleRowsModel
-from omoikane.ui.column_header import DraggableHeaderView
+from omoikane.ui.column_header import FUNNEL_SPACE, DraggableHeaderView
 from omoikane.ui.theme import current_theme, icon
 
 _ROW_HEIGHT = 26
@@ -54,16 +62,20 @@ class _EventDelegate(QStyledItemDelegate):
 
 class TimelineView(QTableView):
     sortRequested = Signal(str)  # raw name of the column whose header was clicked
+    filterRequested = Signal(str, QPoint)  # column, and where to show its values
+    cellOpened = Signal(str, str)  # column, and the content of the cell
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._column_widths: dict[str, int] = {}
+        self.copy_headers = True
         self.setItemDelegate(_EventDelegate(self))
         self.setHorizontalHeader(DraggableHeaderView(parent=self))
         self.horizontalHeader().setStretchLastSection(True)
         self.horizontalHeader().sortRequested.connect(
             lambda section: self.sortRequested.emit(self.model().column_at(section))
         )
+        self.horizontalHeader().filterRequested.connect(self._on_filter_requested)
         self.verticalHeader().hide()
         self.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         self.verticalHeader().setDefaultSectionSize(_ROW_HEIGHT)
@@ -74,6 +86,11 @@ class TimelineView(QTableView):
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+
+    def _on_filter_requested(self, section: int) -> None:
+        header = self.horizontalHeader()
+        below = QPoint(header.sectionViewportPosition(section), header.height())
+        self.filterRequested.emit(self.model().column_at(section), header.viewport().mapToGlobal(below))
 
     @property
     def timeline_model(self) -> TimelineModel | None:
@@ -147,7 +164,7 @@ class TimelineView(QTableView):
         for column in range(model.columnCount()):
             title = model.headerData(column, Qt.Orientation.Horizontal)
             content = max((cell_metrics.horizontalAdvance(model.index(r, column).data()) for r in rows), default=0)
-            title_width = header_metrics.horizontalAdvance(title) + _SORT_ARROW_WIDTH
+            title_width = header_metrics.horizontalAdvance(title) + _SORT_ARROW_WIDTH + FUNNEL_SPACE
             width = max(title_width, content) + _CELL_PADDING
             widths[model.column_at(column)] = min(width, _MAX_FITTED_WIDTH)
         return widths
@@ -176,14 +193,41 @@ class TimelineView(QTableView):
     def mouseDoubleClickEvent(self, event) -> None:
         super().mouseDoubleClickEvent(event)
         row = self._group_row_at(event)
-        if row is not None and event.button() == Qt.MouseButton.LeftButton:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        if row is not None:
             self._toggle(row)
+        else:
+            self._open_cell(self.indexAt(event.position().toPoint()))
+
+    def _open_cell(self, index: QModelIndex) -> None:
+        if index.isValid():
+            self.cellOpened.emit(self.model().column_at(index.column()), index.data())
+
+    def clipboard_text(self, column: str, value: str) -> str:
+        """What copying a cell of `column` puts in the clipboard."""
+        return f"{friendly_column_name(column)}\n{value}" if self.copy_headers else value
+
+    def _copy_current_cell(self) -> None:
+        index = self.currentIndex()
+        if not index.isValid():
+            return
+        # A group row is a label, not the value of a column.
+        is_group = self.model().is_group(index.row())
+        value = index.data()
+        text = value if is_group else self.clipboard_text(self.model().column_at(index.column()), value)
+        QApplication.clipboard().setText(text)
 
     def keyPressEvent(self, event) -> None:
+        if event.matches(QKeySequence.StandardKey.Copy):
+            self._copy_current_cell()
+            return
         row = self.currentIndex().row()
         expand = {Qt.Key.Key_Right: True, Qt.Key.Key_Left: False}.get(event.key())
         if expand is not None and row >= 0 and self.model().is_group(row):
             self.model().set_expanded(row, expand)
+        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and row >= 0 and not self.model().is_group(row):
+            self._open_cell(self.currentIndex())
         else:
             super().keyPressEvent(event)
 

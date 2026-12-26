@@ -1,8 +1,9 @@
 """Application look: light and dark palettes plus the shared Qt stylesheet.
 
-Follows the operating system's color scheme, live. The accent is ai-iro, the
-traditional Japanese indigo, and is reserved for the primary action, focus and
-selection; the shell is a neutral tinted slightly toward it.
+Two palettes, each light and dark: Omoikane's own and Catppuccin. By default it
+follows the operating system's color scheme, live. Omoikane's accent is ai-iro,
+the traditional Japanese indigo, and is reserved for the primary action, focus
+and selection; the shell is a neutral tinted slightly toward it.
 """
 
 from __future__ import annotations
@@ -14,6 +15,8 @@ from string import Template
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QIcon, QPalette
 from PySide6.QtWidgets import QApplication
+
+from omoikane.ui.settings import settings
 
 _ICON_DIR = Path(__file__).parent / "icons"
 
@@ -37,6 +40,7 @@ class Theme:
     web: str
     event_log: str
     registry: str
+    check: str = "check"  # icon of a ticked box, visible on the accent
 
 
 LIGHT = Theme(
@@ -79,6 +83,59 @@ DARK = Theme(
     registry="#402c5c",
 )
 
+# https://catppuccin.com/palette, with mauve as the accent. The row colors are
+# the palette's hues blended into its background.
+LATTE = Theme(
+    shell="#e6e9ef",
+    surface="#eff1f5",
+    stripe="#e9ebf1",
+    band="#dce0e8",
+    border="#bcc0cc",
+    text="#4c4f69",
+    muted="#55586f",
+    accent="#8839ef",
+    accent_hover="#7528d9",
+    on_accent="#ffffff",
+    selection="#dccdf6",
+    danger="#b80d32",
+    execution="#ecccd6",
+    opening="#d3e6d5",
+    web="#f2ddcf",
+    event_log="#ccd9f5",
+    registry="#dfd0f6",
+)
+
+MOCHA = Theme(
+    shell="#181825",
+    surface="#1e1e2e",
+    stripe="#232334",
+    band="#313244",
+    border="#45475a",
+    text="#cdd6f4",
+    muted="#a6adc8",
+    accent="#cba6f7",
+    accent_hover="#b98ef0",
+    on_accent="#11111b",
+    selection="#413c58",
+    danger="#f38ba8",
+    execution="#4e3143",
+    opening="#304239",
+    web="#51382f",
+    event_log="#2e3a5a",
+    registry="#3f355a",
+    check="check-dark",
+)
+
+# Name in the settings -> (label, light theme, dark theme).
+PALETTES = {
+    "omoikane": ("Omoikane", LIGHT, DARK),
+    "catppuccin": ("Catppuccin", LATTE, MOCHA),
+}
+# Name in the settings -> label.
+APPEARANCES = {"system": "Follow System", "light": "Light", "dark": "Dark"}
+
+_choice = {"palette": "omoikane", "appearance": "system"}
+
 _STYLESHEET = Template("""
 QMainWindow, QMenuBar, QStatusBar { background: $shell; color: $text; }
 QMenuBar { padding: 4px 2px; }
@@ -114,7 +171,7 @@ QCheckBox::indicator {
     width: 16px; height: 16px; border: 1px solid $muted; border-radius: 4px; background: $surface;
 }
 QCheckBox::indicator:hover, QCheckBox::indicator:focus { border-color: $accent; }
-QCheckBox::indicator:checked { background: $accent; border-color: $accent; image: url("$icons/check.svg"); }
+QCheckBox::indicator:checked { background: $accent; border-color: $accent; image: url("$icons/$check.svg"); }
 
 QPushButton {
     background: $surface; color: $text; border: 1px solid $border; border-radius: 6px;
@@ -145,7 +202,7 @@ QTableView::item { padding: 0 8px; border: none; }
 QTableView::item:selected { background: $selection; color: $text; }
 QHeaderView { background: $shell; border: none; }
 QHeaderView::section {
-    background: $shell; color: $muted; font-weight: 600; padding: 0 11px; min-height: 30px;
+    background: $shell; color: $muted; font-weight: 600; padding: 0 26px 0 11px; min-height: 30px;
     border: none; border-right: 1px solid $border; border-bottom: 1px solid $border;
 }
 QHeaderView::section:hover { background: $band; color: $text; }
@@ -164,6 +221,13 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 QLabel#emptyTitle { font-size: 20px; font-weight: 600; }
 QLabel#emptyHint { color: $muted; }
 QLabel#filterError { color: $danger; }
+QFrame#valuePopup { background: $shell; border: 1px solid $border; }
+QListWidget { background: $surface; color: $text; border: 1px solid $border; border-radius: 6px; }
+QLabel#valueNote { color: $muted; }
+QPlainTextEdit {
+    background: $surface; color: $text; border: 1px solid $border; border-radius: 6px;
+    selection-background-color: $accent; selection-color: $on_accent;
+}
 """)
 
 
@@ -172,8 +236,36 @@ def icon(name: str) -> QIcon:
 
 
 def current_theme() -> Theme:
-    is_dark = QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
-    return DARK if is_dark else LIGHT
+    _label, light, dark = PALETTES[_choice["palette"]]
+    appearance = _choice["appearance"]
+    if appearance == "system":
+        appearance = "dark" if QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark else "light"
+    return dark if appearance == "dark" else light
+
+
+def theme_choice() -> tuple[str, str]:
+    """The palette and appearance in use, as keys of PALETTES and APPEARANCES."""
+    return _choice["palette"], _choice["appearance"]
+
+
+def set_theme(palette: str, appearance: str) -> None:
+    """Change the look of the application and remember it for next time."""
+    _select(palette, appearance)
+    store = settings()
+    store.setValue("theme/palette", _choice["palette"])
+    store.setValue("theme/appearance", _choice["appearance"])
+    _restyle(QApplication.instance())
+
+
+def load_theme_choice() -> None:
+    store = settings()
+    _select(store.value("theme/palette"), store.value("theme/appearance"))
+
+
+def _select(palette: object, appearance: object) -> None:
+    # Unknown names, say from another version, give the default.
+    _choice["palette"] = palette if palette in PALETTES else "omoikane"
+    _choice["appearance"] = appearance if appearance in APPEARANCES else "system"
 
 
 def apply_theme(app: QApplication) -> None:

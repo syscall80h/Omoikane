@@ -36,6 +36,8 @@ On a minimal Linux install, Qt may fail to start with an error about
   regex, ignore case, or both.
 - **Filter one column** with the row below: *contains*, *equals*, *matches regex*
   or *is between* (dates). These filters are case sensitive.
+- **Pick values** with the funnel in a column header: tick the values to keep,
+  then *Apply*.
 - Filters add up: a row must match all of them. Each active column filter is shown
   as a chip; click it to remove it.
 - `Ctrl+E` clears every filter and keeps the selected row in view, so you can see
@@ -63,6 +65,19 @@ Click a group's arrow or double-click it to open it, or use the Left and Right k
 
 Remove a level with its close button, or double-click the empty part of the box to
 remove them all.
+
+### Theme
+
+*View > Theme* switches between the Omoikane and Catppuccin colors, light, dark or
+following the system. The choice is remembered.
+
+### Read a cell
+
+Double-click a cell, or press `Enter`, to open its whole content in a window, where
+it can be selected and copied.
+
+`Ctrl+C` copies the selected cell, under the name of its column. Untick *Edit >
+Copy Cells with Headers* to copy the value alone.
 
 ### Export
 

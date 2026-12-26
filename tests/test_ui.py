@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt
-from PySide6.QtGui import QDropEvent
+from PySide6.QtGui import QAction, QDropEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QMessageBox, QToolButton
+from PySide6.QtWidgets import QApplication, QMessageBox, QToolButton
 
 from omoikane.core.event_category import EventCategory
 from omoikane.core.filters import FilterOperator
@@ -16,7 +16,9 @@ from omoikane.models.timeline_model import CATEGORY_ROLE, GROUP_ROLE
 from omoikane.ui.column_header import COLUMN_MIME_TYPE
 from omoikane.ui.main_window import MainWindow
 from omoikane.ui.shortcuts import _clear_filters_keep_selection
-from omoikane.ui.theme import DARK, LIGHT, apply_theme, current_theme
+from omoikane.ui import theme as themes
+from omoikane.ui.theme import DARK, LATTE, LIGHT, MOCHA, apply_theme, current_theme
+from omoikane.ui.value_popup import ValuePopup
 
 SAMPLE_CSV = Path(__file__).parent.parent / "testdata" / "sample_mftecmd.csv"
 DOCX_ROWS = 32
@@ -276,7 +278,7 @@ def _contrast(first: str, second: str) -> float:
     return (lighter + 0.05) / (darker + 0.05)
 
 
-@pytest.mark.parametrize("theme", [LIGHT, DARK], ids=["light", "dark"])
+@pytest.mark.parametrize("theme", [LIGHT, DARK, LATTE, MOCHA], ids=["light", "dark", "latte", "mocha"])
 def test_text_contrast_meets_wcag_aa(theme) -> None:
     pairs = {
         "text": (
@@ -375,3 +377,149 @@ def test_date_range_on_super_timeline(styled_app, tmp_path: Path) -> None:
     bar._date_end_edit.setDateTime(datetime(2026, 1, 1, 0, 0, 4))
     bar._add_column_filter()
     assert window._model().rowCount() == 3
+
+
+def _click_funnel(window: MainWindow, column: str) -> ValuePopup:
+    header, rows = window.grid.horizontalHeader(), window.grid.model()
+    section = [rows.column_at(s) for s in range(rows.columnCount())].index(column)
+    QTest.mouseClick(header.viewport(), Qt.MouseButton.LeftButton, pos=header.funnel_rect(section).center())
+    return window.value_popup
+
+
+def _item(popup: ValuePopup, value: str):
+    items = (popup.list.item(row) for row in range(popup.list.count()))
+    return next(item for item in items if item.data(Qt.ItemDataRole.UserRole) == value)
+
+
+def test_picking_values_from_a_column_header(window: MainWindow) -> None:
+    window.resize(1600, 900)
+    window.show()
+    popup = _click_funnel(window, "Extension")
+    assert window.grid.horizontalHeader().sortIndicatorSection() == -1
+    _item(popup, "docx").setCheckState(Qt.CheckState.Checked)
+    popup.search_edit.setText("pd")
+    _item(popup, "pdf").setCheckState(Qt.CheckState.Checked)
+    popup.search_edit.setText("")
+    _item(popup, "").setCheckState(Qt.CheckState.Checked)  # empty cells
+    popup._apply()
+    model = window._model()
+    picked = model.rowCount()
+    assert DOCX_ROWS < picked < 300
+    assert model.is_filtered("Extension")
+
+    # The other values stay available, with the ticks.
+    popup = _click_funnel(window, "Extension")
+    assert _item(popup, "txt").checkState() == Qt.CheckState.Unchecked
+    assert _item(popup, "docx").checkState() == Qt.CheckState.Checked
+    popup.close()
+
+    _clear_filters_keep_selection(window.grid, window.filter_bar)
+    assert model.rowCount() == 300
+    assert not model.is_filtered("Extension")
+
+
+def test_picking_numbers_and_clearing(window: MainWindow) -> None:
+    window.show()
+    popup = _click_funnel(window, "EntryNumber")
+    assert popup.list.item(1).data(Qt.ItemDataRole.UserRole) == "6"  # numeric order
+    _item(popup, "6").setCheckState(Qt.CheckState.Checked)
+    popup._apply()
+    assert window._model().rowCount() == 1
+
+    popup = _click_funnel(window, "EntryNumber")
+    popup._finish(())
+    assert window._model().rowCount() == 300
+
+
+@pytest.mark.parametrize("x_from_left", [8, 80], ids=["box", "label"])
+def test_clicking_a_value_ticks_it_once(window: MainWindow, x_from_left: int) -> None:
+    window.show()
+    popup = _click_funnel(window, "Extension")
+    item = _item(popup, "docx")
+    rect = popup.list.visualItemRect(item)
+    position = QPoint(rect.left() + x_from_left, rect.center().y())
+    for expected in (Qt.CheckState.Checked, Qt.CheckState.Unchecked):
+        QTest.mouseClick(popup.list.viewport(), Qt.MouseButton.LeftButton, pos=position)
+        assert item.checkState() == expected
+    popup.close()
+
+
+def test_a_ticked_value_hidden_by_other_filters_can_be_unticked(window: MainWindow) -> None:
+    window.show()
+    window.filter_bar.set_value_filter("Extension", ("docx",))
+    _add_filter(window, "FileName", FilterOperator.CONTAINS, ".pdf")
+    popup = _click_funnel(window, "Extension")
+    assert popup.list.item(0).text() == "docx  (0)"
+    assert popup.list.item(0).checkState() == Qt.CheckState.Checked
+    popup.list.item(0).setCheckState(Qt.CheckState.Unchecked)
+    popup._apply()
+    assert not window._model().is_filtered("Extension")
+
+
+def test_picked_values_add_up_with_the_other_filters(window: MainWindow) -> None:
+    window.filter_bar.set_value_filter("Extension", ("docx", "pdf"))
+    _add_filter(window, "FileName", FilterOperator.CONTAINS, ".docx")
+    window.filter_bar._global_edit.setText("file_")
+    window.filter_bar._on_global_changed()
+    assert window._model().rowCount() == DOCX_ROWS
+
+
+def test_long_values_are_shortened_for_display_only(qapp, tmp_path: Path) -> None:
+    value = "first line\n" + "x" * 5000
+    path = tmp_path / "long.csv"
+    with path.open("w", newline="") as f:
+        csv.writer(f).writerows([["Payload"], [value], ["short"]])
+    window = MainWindow()
+    window.load_csv(str(path))
+    window.filter_bar.set_value_filter("Payload", (value,))
+    assert window._model().rowCount() == 1
+    chip = window.filter_bar._chips_layout.itemAt(0).widget()
+    assert len(chip.text()) < 80 and "\n" not in chip.text()
+
+
+def test_choosing_a_theme_applies_and_remembers_it(styled_app) -> None:
+    window = MainWindow()
+    actions = {a.data(): a for a in window.findChildren(QAction) if a.actionGroup() is not None}
+    try:
+        actions["catppuccin"].trigger()
+        actions["dark"].trigger()
+        assert current_theme() == MOCHA
+        assert MOCHA.accent in styled_app.styleSheet()
+
+        themes._select(None, None)
+        themes.load_theme_choice()
+        assert themes.theme_choice() == ("catppuccin", "dark")
+    finally:
+        themes._select(None, None)
+
+
+def test_double_click_or_enter_opens_the_whole_cell(window: MainWindow) -> None:
+    window.show()
+    grid = window.grid
+    index = grid.model().index(0, 5)
+    position = grid.visualRect(index).center()
+    QTest.mouseClick(grid.viewport(), Qt.MouseButton.LeftButton, pos=position)
+    QTest.mouseDClick(grid.viewport(), Qt.MouseButton.LeftButton, pos=position)
+    dialog = window.cell_dialog
+    assert dialog.windowTitle() == "Parent Path"
+    assert dialog.text.toPlainText() == index.data()
+    dialog.close()
+
+    grid.setCurrentIndex(grid.model().index(1, 6))
+    QTest.keyClick(grid, Qt.Key.Key_Return)
+    assert window.cell_dialog.text.toPlainText() == grid.currentIndex().data()
+    window.cell_dialog.close()
+
+
+def test_copying_a_cell_with_or_without_its_header(window: MainWindow) -> None:
+    grid = window.grid
+    grid.setCurrentIndex(grid.model().index(0, 5))
+    value = grid.currentIndex().data()
+    QTest.keyClick(grid, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+    assert QApplication.clipboard().text() == f"Parent Path\n{value}"
+
+    action = next(a for a in window.findChildren(QAction) if a.text() == "Copy Cells with &Headers")
+    action.trigger()
+    QTest.keyClick(grid, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+    assert QApplication.clipboard().text() == value
+    assert not MainWindow().grid.copy_headers  # remembered

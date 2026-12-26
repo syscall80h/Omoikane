@@ -1,8 +1,9 @@
 """Filter bar: global search + regex toggle, and per-column filters.
 
 Emits a fully-formed FilterSet on every change; callers (MainWindow) push
-it to TimelineModel.set_filters(). Not a filter DSL builder: the four
-operators exposed here are exactly the ones filters.py understands.
+it to TimelineModel.set_filters(). Not a filter DSL builder: the
+operators are exactly the ones filters.py understands. Lists of values are
+picked from the column headers, through set_value_filter().
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from omoikane.core.filters import ColumnFilter, FilterOperator, FilterSet, regex
 from omoikane.models.timeline_model import friendly_column_name
 from omoikane.ui.flow_layout import FlowLayout
 from omoikane.ui.theme import icon
+from omoikane.ui.value_popup import shorten
 
 _OPERATOR_LABELS = {
     FilterOperator.CONTAINS: "contains",
@@ -37,8 +39,17 @@ _OPERATOR_LABELS = {
 }
 
 
+_VALUES_SHOWN = 3
+_VALUE_LENGTH = 40
+
+
 def _describe(column_filter: ColumnFilter) -> str:
     name = friendly_column_name(column_filter.column)
+    if column_filter.operator is FilterOperator.IN:
+        values = column_filter.value
+        shown = ", ".join(f"“{shorten(v, _VALUE_LENGTH)}”" if v else "(blank)" for v in values[:_VALUES_SHOWN])
+        more = f" +{len(values) - _VALUES_SHOWN}" if len(values) > _VALUES_SHOWN else ""
+        return f"{name} is one of {shown}{more}"
     label = _OPERATOR_LABELS[column_filter.operator]
     if column_filter.operator is FilterOperator.DATE_RANGE:
         start, end = column_filter.value
@@ -143,6 +154,17 @@ class FilterBar(QWidget):
         for column in columns:
             self._column_combo.addItem(friendly_column_name(column), column)
 
+    def set_value_filter(self, column: str, values: tuple[str, ...]) -> None:
+        """Keep only `values` in `column`, or every value if there are none."""
+        others = [
+            f for f in self._column_filters if not (f.column == column and f.operator is FilterOperator.IN)
+        ]
+        if not values and len(others) == len(self._column_filters):
+            return
+        self._column_filters = others + ([ColumnFilter(column, FilterOperator.IN, values)] if values else [])
+        self._render_chips()
+        self._emit_changed()
+
     def reset(self) -> None:
         """Clear all filter UI state without re-emitting filtersChanged.
 
@@ -219,6 +241,8 @@ class FilterBar(QWidget):
             chip.setObjectName("filterChip")
             chip.setLayoutDirection(Qt.LayoutDirection.RightToLeft)  # icon after the text
             chip.setToolTip("Remove this filter")
+            if column_filter.operator is FilterOperator.IN:
+                chip.setToolTip("Remove this filter:\n" + "\n".join(column_filter.value)[:2000])
             chip.setAccessibleName(f"Remove filter: {description}")
             chip.clicked.connect(lambda _checked=False, f=column_filter: self._remove_column_filter(f))
             self._chips_layout.addWidget(chip)

@@ -97,6 +97,14 @@ def write_mftecmd_csv(path: Path, n_rows: int, seed: int = 42) -> Path:
     return path
 
 
+@pytest.fixture(autouse=True)
+def isolated_settings(tmp_path: Path) -> None:
+    """Keep tests away from the user's remembered choices."""
+    from PySide6.QtCore import QSettings
+
+    QSettings.setPath(QSettings.Format.NativeFormat, QSettings.Scope.UserScope, str(tmp_path / "settings"))
+
+
 @pytest.fixture(scope="session")
 def qapp():
     """A QApplication that needs no display."""

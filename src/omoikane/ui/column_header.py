@@ -1,4 +1,4 @@
-"""Column headers (click to sort, drag to group) and the group box drop target.
+"""Column headers (click to sort, drag to group, funnel to filter) and the group box.
 
 Dragging a header section out of DraggableHeaderView (a small pixmap with
 the column name follows the cursor, via QDrag.setPixmap) and dropping it on
@@ -29,6 +29,10 @@ COLUMN_MIME_TYPE = "application/x-omoikane-column"
 
 _SORT_ARROW_SIZE = 12
 _SORT_ARROW_MARGIN = 8
+_FUNNEL_SIZE = 14
+_FUNNEL_MARGIN = 7
+# Right padding of the sections in the stylesheet, which keeps titles clear of the funnel.
+FUNNEL_SPACE = 26
 
 
 def _column_drag_pixmap(text: str, font) -> QPixmap:
@@ -53,8 +57,20 @@ def _column_drag_pixmap(text: str, font) -> QPixmap:
     return pixmap
 
 
+def _tinted(name: str, color: str) -> QPixmap:
+    # Twice the size painted, to stay sharp on high-density screens.
+    pixmap = icon(name).pixmap(_FUNNEL_SIZE * 2, _FUNNEL_SIZE * 2)
+    painter = QPainter(pixmap)
+    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+    painter.fillRect(pixmap.rect(), QColor(color))
+    painter.end()
+    return pixmap
+
+
 class DraggableHeaderView(QHeaderView):
     sortRequested = Signal(int)  # section that was clicked
+
+    filterRequested = Signal(int)  # section whose funnel was clicked
 
     def __init__(self, orientation: Qt.Orientation = Qt.Orientation.Horizontal, parent: QWidget | None = None) -> None:
         super().__init__(orientation, parent)
@@ -63,8 +79,20 @@ class DraggableHeaderView(QHeaderView):
         self._press_section: int = -1
         self._dragging = False
 
+    def funnel_rect(self, section: int) -> QRect:
+        """Where the filter button of `section` is, in viewport coordinates."""
+        right = self.sectionViewportPosition(section) + self.sectionSize(section)
+        y = (self.height() - _FUNNEL_SIZE) // 2
+        return QRect(right - _FUNNEL_MARGIN - _FUNNEL_SIZE, y, _FUNNEL_SIZE, _FUNNEL_SIZE)
+
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
+            position = event.position().toPoint()
+            section = self.logicalIndexAt(position)
+            if section >= 0 and self.funnel_rect(section).adjusted(-2, -4, 0, 4).contains(position):
+                self.filterRequested.emit(section)
+                return
+
             self._press_pos = event.position().toPoint()
             is_over_resize_handle = self.cursor().shape() == Qt.CursorShape.SplitHCursor
             self._press_section = -1 if is_over_resize_handle else self.logicalIndexAt(self._press_pos)
@@ -101,13 +129,18 @@ class DraggableHeaderView(QHeaderView):
         painter.save()
         super().paintSection(painter, rect, section)
         painter.restore()
+        filtered = self.model().timeline_model.is_filtered(self.model().column_at(section))
+        if filtered:
+            painter.drawPixmap(self.funnel_rect(section), _tinted("filter-active", current_theme().accent))
+        else:
+            icon("filter").paint(painter, self.funnel_rect(section))
         if section != self.sortIndicatorSection():
             return
         alignment = self.model().headerData(section, self.orientation(), Qt.ItemDataRole.TextAlignmentRole)
         if alignment is not None and alignment & Qt.AlignmentFlag.AlignRight:
             x = rect.left() + _SORT_ARROW_MARGIN
         else:
-            x = rect.right() - _SORT_ARROW_MARGIN - _SORT_ARROW_SIZE
+            x = rect.right() - FUNNEL_SPACE - _SORT_ARROW_SIZE
         y = rect.center().y() - _SORT_ARROW_SIZE // 2
         name = "arrow-up" if self.sortIndicatorOrder() == Qt.SortOrder.AscendingOrder else "arrow-down"
         icon(name).paint(painter, QRect(x, y, _SORT_ARROW_SIZE, _SORT_ARROW_SIZE))

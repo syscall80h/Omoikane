@@ -1,7 +1,7 @@
 """Translation of UI filter state into Polars filter expressions.
 
-Deliberately not a general filter DSL: only the four operators actually
-exposed by the UI (contains, equals, regex, date range) plus one AND
+Deliberately not a general filter DSL: only the five operators actually
+exposed by the UI (contains, equals, regex, date range, one of a list of values) plus one AND
 combination of an arbitrary number of column filters and one global filter.
 """
 
@@ -24,14 +24,16 @@ class FilterOperator(str, Enum):
     EQUALS = "equals"
     REGEX = "regex"
     DATE_RANGE = "date_range"
+    IN = "in"
 
 
 @dataclass(frozen=True)
 class ColumnFilter:
     column: str
     operator: FilterOperator
-    # str for CONTAINS/EQUALS/REGEX, (start, end) for DATE_RANGE (either may be None).
-    value: str | tuple[datetime | None, datetime | None]
+    # str for CONTAINS/EQUALS/REGEX, (start, end) for DATE_RANGE (either may be None),
+    # the accepted values for IN ("" stands for empty cells).
+    value: str | tuple[datetime | None, datetime | None] | tuple[str, ...]
 
 
 @dataclass
@@ -85,6 +87,8 @@ def _column_filter_expr(column_filter: ColumnFilter) -> pl.Expr:
     if column_filter.operator is FilterOperator.DATE_RANGE:
         start, end = column_filter.value
         return _date_range_expr(column_filter.column, start, end)
+    if column_filter.operator is FilterOperator.IN:
+        return _as_text(column_filter.column).fill_null("").is_in(list(column_filter.value))
     return _text_expr(column_filter.column, column_filter.operator, column_filter.value)
 
 

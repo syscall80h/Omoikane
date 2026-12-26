@@ -182,6 +182,14 @@ def group_counts(lazy_frame: pl.LazyFrame, column: str) -> pl.DataFrame:
     return lazy_frame.group_by(column).agg(pl.len().alias(GROUP_COUNT_COLUMN)).sort(column).collect()
 
 
+def value_counts(lazy_frame: pl.LazyFrame, column: str) -> pl.DataFrame:
+    """Like group_counts(), with the values as text and every empty cell under ""."""
+    groups = group_counts(lazy_frame, column)
+    return groups.group_by(pl.col(column).cast(pl.Utf8).fill_null(""), maintain_order=True).agg(
+        pl.col(GROUP_COUNT_COLUMN).sum()
+    )
+
+
 def filter_by_path(lazy_frame: pl.LazyFrame, path: Sequence[tuple[str, object]]) -> pl.LazyFrame:
     """Apply a chain of column == value conditions (ANDed), one per grouping level.
 

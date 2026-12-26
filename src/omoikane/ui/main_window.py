@@ -6,8 +6,8 @@ import csv
 from pathlib import Path
 
 import polars as pl
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import (
     QFileDialog,
     QLabel,
@@ -25,10 +25,14 @@ from omoikane.core.filters import FilterSet
 from omoikane.core.schema_mapping import ToolType, get_date_columns
 from omoikane.models.timeline_model import TimelineModel, friendly_column_name
 from omoikane.ui.background import run_in_background
+from omoikane.ui.cell_dialog import CellDialog
 from omoikane.ui.column_header import GroupBox
 from omoikane.ui.filter_bar import FilterBar
+from omoikane.ui.settings import settings
 from omoikane.ui.shortcuts import install_clear_filters_shortcut
+from omoikane.ui.theme import APPEARANCES, PALETTES, set_theme, theme_choice
 from omoikane.ui.timeline_view import TimelineView
+from omoikane.ui.value_popup import ValuePopup
 
 _TOOL_LABELS = {
     ToolType.MFTECMD: "MFTECmd $MFT",
@@ -48,6 +52,8 @@ class MainWindow(QMainWindow):
 
         self.grid = TimelineView()
         self.grid.sortRequested.connect(self._on_sort_requested)
+        self.grid.filterRequested.connect(self._on_values_requested)
+        self.grid.cellOpened.connect(self._on_cell_opened)
 
         self.filter_bar = FilterBar()
         self.filter_bar.filtersChanged.connect(self._on_filters_changed)
@@ -87,9 +93,42 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self.export_action)
         file_menu.addSeparator()
         file_menu.addAction(delete_cache_action)
-        self.menuBar().addMenu("&Edit").addAction(install_clear_filters_shortcut(self.grid, self.filter_bar))
+        copy_headers_action = QAction("Copy Cells with &Headers", self)
+        copy_headers_action.setCheckable(True)
+        copy_headers_action.setChecked(settings().value("copy/headers", True, type=bool))
+        self.grid.copy_headers = copy_headers_action.isChecked()
+        copy_headers_action.toggled.connect(self._set_copy_headers)
+
+        edit_menu = self.menuBar().addMenu("&Edit")
+        edit_menu.addAction(install_clear_filters_shortcut(self.grid, self.filter_bar))
+        edit_menu.addAction(copy_headers_action)
+
+        self._build_theme_menu()
 
         self._update_status()
+
+    def _set_copy_headers(self, enabled: bool) -> None:
+        self.grid.copy_headers = enabled
+        settings().setValue("copy/headers", enabled)
+
+    def _build_theme_menu(self) -> None:
+        menu = self.menuBar().addMenu("&View").addMenu("&Theme")
+        palette, appearance = theme_choice()
+        palettes = {name: label for name, (label, _light, _dark) in PALETTES.items()}
+        groups = []
+        for labels, current in ((palettes, palette), (APPEARANCES, appearance)):
+            if groups:
+                menu.addSeparator()
+            group = QActionGroup(self)
+            for name, label in labels.items():
+                action = group.addAction(label)
+                action.setData(name)
+                action.setCheckable(True)
+                action.setChecked(name == current)
+                menu.addAction(action)
+            groups.append(group)
+        for group in groups:
+            group.triggered.connect(lambda _action: set_theme(*(g.checkedAction().data() for g in groups)))
 
     def _build_empty_state(self) -> QWidget:
         title = QLabel("Open a timeline")
@@ -183,6 +222,21 @@ class MainWindow(QMainWindow):
         matches = run_in_background(lambda: model.find_matches(filters))
         # Triggers modelReset, which refreshes the status bar.
         model.apply_matches(filters, matches)
+
+    def _on_values_requested(self, column: str, position: QPoint) -> None:
+        model = self._model()
+        self.statusBar().showMessage("Listing values...")
+        values = run_in_background(lambda: model.column_values(column))
+        self._update_status()
+        self.value_popup = ValuePopup(values, model.selected_values(column), self)
+        self.value_popup.applied.connect(lambda picked: self.filter_bar.set_value_filter(column, picked))
+        self.value_popup.popup(position)
+
+    def _on_cell_opened(self, column: str, value: str) -> None:
+        self.cell_dialog = CellDialog(
+            friendly_column_name(column), value, lambda: self.grid.clipboard_text(column, value), self
+        )
+        self.cell_dialog.show()
 
     def _on_sort_requested(self, column: str) -> None:
         """Cycle a column through ascending, descending, then file order."""

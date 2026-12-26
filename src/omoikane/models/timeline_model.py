@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import polars as pl
 from PySide6.QtCore import QAbstractItemModel, QModelIndex, Qt
@@ -48,10 +48,11 @@ from omoikane.core.data_loader import (
     matching_row_ids,
     rows_by_id,
     sorted_row_ids,
+    value_counts,
     window_slice,
 )
 from omoikane.core.event_category import event_category
-from omoikane.core.filters import FilterSet, build_expression
+from omoikane.core.filters import FilterOperator, FilterSet, build_expression
 from omoikane.core.schema_mapping import ToolType, get_dtype_overrides
 
 WINDOW_SIZE = 200
@@ -377,6 +378,29 @@ class TimelineModel(QAbstractItemModel):
         """
         expr = build_expression(filters, self._timeline.columns)
         return None if expr is None else matching_row_ids(self._base_lazy_frame, expr)
+
+    def selected_values(self, column: str) -> tuple[str, ...]:
+        """The values picked from the list of `column`, if any."""
+        for column_filter in self._filters.column_filters:
+            if column_filter.column == column and column_filter.operator is FilterOperator.IN:
+                return column_filter.value
+        return ()
+
+    def is_filtered(self, column: str) -> bool:
+        return any(column_filter.column == column for column_filter in self._filters.column_filters)
+
+    def column_values(self, column: str) -> pl.DataFrame:
+        """The values that can be picked in `column`, with their number of rows.
+
+        Every filter applies except the list of values of this column, so that
+        more values can be added to it. Safe to run in another thread.
+        """
+        others = [
+            f for f in self._filters.column_filters if not (f.column == column and f.operator is FilterOperator.IN)
+        ]
+        expr = build_expression(replace(self._filters, column_filters=others), self._timeline.columns)
+        rows = self._base_lazy_frame if expr is None else self._base_lazy_frame.filter(expr)
+        return value_counts(rows, column)
 
     def apply_matches(self, filters: FilterSet, matches: pl.Series | None) -> None:
         self.beginResetModel()
