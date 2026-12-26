@@ -4,16 +4,17 @@ import csv
 from datetime import datetime
 from pathlib import Path
 
+import polars as pl
 import pytest
 from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt
-from PySide6.QtGui import QAction, QDropEvent
+from PySide6.QtGui import QAction, QDropEvent, QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox, QToolButton
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QToolButton
 
 from omoikane.core.event_category import EventCategory
 from omoikane.core.filters import FilterOperator
 from omoikane.models.timeline_model import CATEGORY_ROLE, GROUP_ROLE
-from omoikane.ui.column_header import COLUMN_MIME_TYPE
+from omoikane.ui.column_header import COLUMN_MIME_TYPE, GroupBox
 from omoikane.ui.main_window import MainWindow
 from omoikane.ui.shortcuts import _clear_filters_keep_selection
 from omoikane.ui import theme as themes
@@ -523,3 +524,24 @@ def test_copying_a_cell_with_or_without_its_header(window: MainWindow) -> None:
     QTest.keyClick(grid, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
     assert QApplication.clipboard().text() == value
     assert not MainWindow().grid.copy_headers  # remembered
+
+
+@pytest.fixture
+def image_tag(qapp: QApplication, tmp_path: Path) -> str:
+    """What a hostile CSV could hold to make Qt load a file, possibly from the network."""
+    image = QPixmap(300, 300)
+    image.fill("red")
+    image.save(str(tmp_path / "image.png"))
+    return f'<img src="{(tmp_path / "image.png").as_posix()}">'
+
+
+def test_the_tooltip_of_a_value_is_not_read_as_html(qapp: QApplication, image_tag: str) -> None:
+    popup = ValuePopup(pl.DataFrame({"Name": [image_tag], "_count": [1]}), ())
+    label = QLabel(popup.list.item(0).toolTip())  # reads its text as tooltips do
+    assert label.sizeHint().height() < 100
+
+
+def test_the_name_of_a_grouped_column_is_not_read_as_html(qapp: QApplication, image_tag: str) -> None:
+    box = GroupBox()
+    box.set_grouped_columns([image_tag])
+    assert all(label.sizeHint().height() < 100 for label in box.findChildren(QLabel))

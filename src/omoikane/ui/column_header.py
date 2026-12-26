@@ -180,7 +180,9 @@ class _GroupChip(QFrame):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(8, 3, 6, 3)
         layout.setSpacing(4)
-        layout.addWidget(QLabel(friendly_column_name(column)))
+        name_label = QLabel(friendly_column_name(column))
+        name_label.setTextFormat(Qt.TextFormat.PlainText)  # the name comes from the CSV: never read it as HTML
+        layout.addWidget(name_label)
         sort_label = QLabel()  # grouping is always sorted ascending
         sort_label.setPixmap(icon("arrow-up").pixmap(12, 12))
         sort_label.setToolTip("Sorted ascending")

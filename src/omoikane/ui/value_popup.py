@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from html import escape
+
 import polars as pl
 from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtWidgets import (
@@ -100,7 +102,9 @@ class ValuePopup(QFrame):
         self.list.clear()
         for value, count in matches.head(MAX_LISTED).iter_rows():
             item = QListWidgetItem(f"{shorten(value, _LISTED_LENGTH) or '(blank)'}  ({count:,})", self.list)
-            item.setToolTip(value[:_TOOLTIP_LENGTH])
+            # Qt reads tooltips as HTML when they look like it: a hostile value
+            # could make it load a file, even from the network on Windows.
+            item.setToolTip(f'<p style="white-space: pre-wrap">{escape(value[:_TOOLTIP_LENGTH])}</p>')
             item.setData(Qt.ItemDataRole.UserRole, value)
             item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Checked if value in self._checked else Qt.CheckState.Unchecked)
