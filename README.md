@@ -73,8 +73,8 @@ the export. The file being analyzed cannot be overwritten.
 | File | Support |
 | --- | --- |
 | MFTECmd `$MFT` CSV | Recognized from its headers. Date ranges are offered on timestamp columns. |
-| Super timeline of [RSTimeline](https://github.com/syscall80h/RSTimeline) or Plaso (`psort -o dynamic`) | Recognized from its headers. Rows are colored by type of artifact. |
-| Any other comma-separated UTF-8 CSV | Every column is treated as text, so groups are listed alphabetically. Date ranges work on values like `2019-04-08 04:47:06.709570`. |
+| Super timeline of [RSTimeline](https://github.com/syscall80h/RSTimeline) or Plaso (`psort -o dynamic`) | Recognized from its headers. Rows are colored by type of artifact. Date ranges are offered on `datetime`. |
+| Any other comma-separated UTF-8 CSV | Every column is treated as text, so groups are listed alphabetically. Date ranges work on values like `2019-04-08 04:47:06.709570` or `2019-04-08T04:47:06.709570+00:00`, and ignore the offset from UTC. |
 
 ### Colors of a super timeline
 

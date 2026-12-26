@@ -4,6 +4,8 @@ import csv
 from datetime import datetime
 from pathlib import Path
 
+import polars as pl
+
 from omoikane.core.data_loader import load_csv
 from omoikane.core.filters import ColumnFilter, FilterOperator, FilterSet, build_expression, regex_error
 
@@ -175,3 +177,24 @@ def test_regex_error_explains_invalid_patterns() -> None:
     assert regex_error(r"file_\d+") is None
     assert regex_error("(") == "unclosed group"
     assert "look-around" in regex_error("a(?=b)")
+
+
+def test_date_range_on_iso_8601_values() -> None:
+    values = [
+        "2026-07-06T15:45:59.999999+00:00",
+        "2026-07-06T15:46:00+00:00",
+        "2026-07-06T15:46:00.271285+00:00",
+        "2026-07-06T15:46:30Z",
+        # The time as shown counts, not the time in UTC.
+        "2026-07-06T15:46:40+03:00",
+        "2026-07-06T15:46:50",
+        "2026-07-06 15:46:59.5",
+        "2026-07-06T15:47:00.000001+00:00",
+        "0000-00-00T00:00:00.000000+00:00",
+        "not a date",
+        None,
+    ]
+    value = (datetime(2026, 7, 6, 15, 46), datetime(2026, 7, 6, 15, 47))
+    filters = FilterSet(column_filters=[ColumnFilter("datetime", FilterOperator.DATE_RANGE, value)])
+    frame = pl.DataFrame({"datetime": values}, schema={"datetime": pl.Utf8})
+    assert frame.filter(build_expression(filters, ["datetime"]))["datetime"].to_list() == values[1:7]

@@ -15,6 +15,9 @@ import polars as pl
 
 from omoikane.core.schema_mapping import MFTECMD_DATETIME_FORMAT
 
+# ISO 8601, as in super timelines: "2026-07-06T15:46:00.271285+00:00".
+_ISO_DATETIME = r"^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2}(?:\.\d+)?)(?:Z|[+-]\d{2}:?\d{2})?$"
+
 
 class FilterOperator(str, Enum):
     CONTAINS = "contains"
@@ -67,7 +70,9 @@ def _text_expr(column: str, operator: FilterOperator, value: str) -> pl.Expr:
 
 
 def _date_range_expr(column: str, start: datetime | None, end: datetime | None) -> pl.Expr:
-    parsed = _as_text(column).str.to_datetime(MFTECMD_DATETIME_FORMAT, strict=False)
+    # The offset from UTC is left out: the range applies to the time that the grid shows.
+    text = _as_text(column).str.replace(_ISO_DATETIME, "$1 $2")
+    parsed = text.str.to_datetime(MFTECMD_DATETIME_FORMAT, strict=False)
     expr = parsed.is_not_null()
     if start is not None:
         expr = expr & (parsed >= start)

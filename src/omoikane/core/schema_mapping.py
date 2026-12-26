@@ -135,4 +135,6 @@ def get_date_columns(tool_type: ToolType) -> frozenset[str]:
     """Return the columns eligible for date-range filtering for a given tool type."""
     if tool_type is ToolType.MFTECMD:
         return MFTECMD_DATE_COLUMNS
+    if tool_type is ToolType.PLASO:
+        return frozenset({"datetime"})
     return frozenset()

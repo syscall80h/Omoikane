@@ -362,3 +362,16 @@ def test_other_files_are_not_colored(styled_app, window: MainWindow) -> None:
     window.show()
     window.grid.selectRow(0)
     assert _row_color(window, 0, offset=0) == current_theme().selection
+
+
+def test_date_range_on_super_timeline(styled_app, tmp_path: Path) -> None:
+    window = _load_super_timeline(tmp_path)
+    bar = window.filter_bar
+    assert bar._date_columns == {"datetime"}
+
+    _select(bar._column_combo, "datetime")
+    _select(bar._operator_combo, FilterOperator.DATE_RANGE)
+    bar._date_start_edit.setDateTime(datetime(2026, 1, 1, 0, 0, 2))
+    bar._date_end_edit.setDateTime(datetime(2026, 1, 1, 0, 0, 4))
+    bar._add_column_filter()
+    assert window._model().rowCount() == 3
