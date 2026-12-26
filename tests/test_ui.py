@@ -157,7 +157,7 @@ def test_unreadable_csv_shows_an_error(qapp, tmp_path: Path, monkeypatch: pytest
     window._prompt_open_csv()
 
     assert len(messages) == 1
-    assert "empty.csv" in messages[0]
+    assert messages[0] == f"empty.csv could not be loaded.\n\nThis file is empty (0 bytes).\n\n{csv_path}"
     assert window.view_stack.currentWidget() is window.empty_state
     assert qapp.overrideCursor() is None
 

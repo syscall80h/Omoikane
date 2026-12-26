@@ -219,6 +219,8 @@ class TimelineData:
 def load_csv(path: str | Path) -> TimelineData:
     """Load a CSV, converting it to a Parquet cache on first access."""
     csv_path = Path(path)
+    if csv_path.stat().st_size == 0:
+        raise pl.exceptions.NoDataError("This file is empty (0 bytes).")
     headers = _read_headers(csv_path)
     tool_type = detect_schema(headers)
     parquet_path = _ensure_parquet_cache(csv_path, tool_type)

@@ -116,7 +116,7 @@ class MainWindow(QMainWindow):
         except (OSError, UnicodeDecodeError, csv.Error, pl.exceptions.PolarsError) as exc:
             self._update_status()
             reason = (str(exc).splitlines() or [type(exc).__name__])[0]
-            QMessageBox.critical(self, "Could not open CSV", f"{Path(path).name} could not be loaded.\n\n{reason}")
+            QMessageBox.critical(self, "Could not open CSV", f"{Path(path).name} could not be loaded.\n\n{reason}\n\n{path}")
 
     def load_csv(self, path: str) -> None:
         timeline = run_in_background(lambda: load_csv(path))
