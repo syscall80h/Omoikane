@@ -1,8 +1,10 @@
-# Tests and builds the Windows and Linux applications on every push.
-# Pushing a tag such as v0.2.0 also publishes them as a GitHub release.
-name: Build
+# Builds the Windows and Linux applications on every push to main, and publishes
+# them as a GitHub release with a new tag.
+name: Release
 
-on: push
+on:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -67,9 +69,9 @@ jobs:
         with:
           name: ${{ matrix.archive }}
           path: ${{ matrix.archive }}
+          retention-days: 1  # only used to pass it to the job below
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -78,6 +80,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" omoikane-* --repo "$GITHUB_REPOSITORY" --generate-notes
+      # The run number goes up by one at every push: v0.1.1, v0.1.2...
+      - run: gh release create "v0.1.$GITHUB_RUN_NUMBER" omoikane-* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

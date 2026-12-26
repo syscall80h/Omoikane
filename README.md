@@ -166,13 +166,9 @@ uv run pytest
 
 The tests do not need a display.
 
-GitHub Actions tests and builds the Windows and Linux applications on every push
-(`.github/workflows/build.yml`). To publish a release, push a tag:
-
-```sh
-git tag v0.1.0
-git push origin v0.1.0
-```
+Every push to `main` publishes a release: GitHub Actions runs the tests, builds the
+Windows and Linux applications, and tags them `v0.1.1`, `v0.1.2` and so on
+(`.github/workflows/release.yml`). Nothing is published if a test fails.
 
 To build the application for the system you are on, in `dist/omoikane`:
 
