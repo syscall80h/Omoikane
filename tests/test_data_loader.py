@@ -269,3 +269,15 @@ def test_text_columns_holding_only_numbers_sort_as_numbers(tmp_path: Path, value
 def test_a_late_text_value_prevents_sorting_as_numbers(tmp_path: Path) -> None:
     ordered = _sorted_values(tmp_path, ["10", "9"] * 600 + ["x"], descending=False)
     assert [ordered[0][1], ordered[-1][1]] == ["10", "x"]
+
+
+@pytest.mark.parametrize("delimiter", [",", ";", "\t", "|"])
+def test_load_csv_detects_the_delimiter(tmp_path: Path, delimiter: str) -> None:
+    path = tmp_path / "data.csv"
+    rows = [["name", "note"], ["alice", '"a,b;c|d\te"']]
+    path.write_text("".join(delimiter.join(row) + "\n" for row in rows))
+
+    timeline = load_csv(path)
+
+    assert timeline.columns == ["name", "note"]
+    assert timeline.lazy_frame.collect()["note"][0] == "a,b;c|d\te"

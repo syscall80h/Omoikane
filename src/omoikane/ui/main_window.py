@@ -30,7 +30,15 @@ from omoikane.ui.filter_bar import FilterBar
 from omoikane.ui.shortcuts import install_clear_filters_shortcut
 from omoikane.ui.timeline_view import TimelineView
 
-_TOOL_LABELS = {ToolType.MFTECMD: "MFTECmd", ToolType.PLASO: "Super timeline", ToolType.UNKNOWN: "Generic CSV"}
+_TOOL_LABELS = {
+    ToolType.MFTECMD: "MFTECmd $MFT",
+    ToolType.MFTECMD_J: "MFTECmd $J",
+    ToolType.EVTXECMD: "EvtxECmd",
+    ToolType.PECMD: "PECmd",
+    ToolType.PECMD_TIMELINE: "PECmd timeline",
+    ToolType.PLASO: "Super timeline",
+    ToolType.UNKNOWN: "Generic CSV",
+}
 
 
 class MainWindow(QMainWindow):
@@ -86,7 +94,7 @@ class MainWindow(QMainWindow):
     def _build_empty_state(self) -> QWidget:
         title = QLabel("Open a timeline")
         title.setObjectName("emptyTitle")
-        hint = QLabel("Load a CSV exported by MFTECmd, or any other CSV file.")
+        hint = QLabel("Load a CSV exported by MFTECmd, EvtxECmd or PECmd, or any other CSV file.")
         hint.setObjectName("emptyHint")
         button = QPushButton("Open CSV...")
         button.setObjectName("primary")
@@ -107,7 +115,7 @@ class MainWindow(QMainWindow):
         return self.grid.timeline_model
 
     def _prompt_open_csv(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Open CSV", "", "CSV Files (*.csv)")
+        path, _ = QFileDialog.getOpenFileName(self, "Open CSV", "", "CSV Files (*.csv *.tsv *.txt);;All Files (*)")
         if not path:
             return
         self.statusBar().showMessage(f"Opening {Path(path).name}...")

@@ -28,9 +28,12 @@ ROW_ID_COLUMN = "_row_id"
 
 # Part of the cache key: bump whenever the way a CSV is converted changes, so
 # Parquet files written by an older version are not reused.
-_CACHE_VERSION = 3
+_CACHE_VERSION = 5
 
 CACHE_MAX_AGE_DAYS = 7
+
+# In order of preference, when the header row does not settle it.
+_DELIMITERS = (",", ";", "\t", "|")
 
 GROUP_COUNT_COLUMN = "_count"
 
@@ -85,13 +88,15 @@ def _cache_path_for(csv_path: Path) -> Path:
     return _cache_dir() / f"{digest}.parquet"
 
 
-def _read_headers(csv_path: Path) -> list[str]:
+def _read_headers(csv_path: Path) -> tuple[list[str], str]:
+    """The column names and the delimiter: the one that splits the header row the most."""
     with csv_path.open("r", encoding="utf-8-sig", newline="") as f:
         header_line = f.readline()
-    return next(csv.reader([header_line]))
+    splits = [(next(csv.reader([header_line], delimiter=d)), d) for d in _DELIMITERS]
+    return max(splits, key=lambda split: len(split[0]))
 
 
-def _ensure_parquet_cache(csv_path: Path, tool_type: ToolType) -> Path:
+def _ensure_parquet_cache(csv_path: Path, tool_type: ToolType, delimiter: str) -> Path:
     parquet_path = _cache_path_for(csv_path)
     if parquet_path.exists():
         # Record the access explicitly, as many systems don't: it is what
@@ -102,7 +107,7 @@ def _ensure_parquet_cache(csv_path: Path, tool_type: ToolType) -> Path:
     # No type inference: columns without an explicit dtype stay text. Inferring
     # from the first rows fails on files whose later rows don't fit the guess,
     # and rewrites evidence on the way in ("007" -> 7, "1.10" -> 1.1).
-    lf = pl.scan_csv(csv_path, schema_overrides=get_dtype_overrides(tool_type), infer_schema=False)
+    lf = pl.scan_csv(csv_path, separator=delimiter, schema_overrides=get_dtype_overrides(tool_type), infer_schema=False)
     lf = lf.with_row_index(name=ROW_ID_COLUMN)
 
     # Write to a temporary file first: an interrupted or failed conversion must
@@ -221,9 +226,9 @@ def load_csv(path: str | Path) -> TimelineData:
     csv_path = Path(path)
     if csv_path.stat().st_size == 0:
         raise pl.exceptions.NoDataError("This file is empty (0 bytes).")
-    headers = _read_headers(csv_path)
+    headers, delimiter = _read_headers(csv_path)
     tool_type = detect_schema(headers)
-    parquet_path = _ensure_parquet_cache(csv_path, tool_type)
+    parquet_path = _ensure_parquet_cache(csv_path, tool_type, delimiter)
     schema_names = pl.scan_parquet(parquet_path).collect_schema().names()
     columns = [name for name in schema_names if name != ROW_ID_COLUMN]
     return TimelineData(

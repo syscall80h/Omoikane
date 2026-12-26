@@ -1,7 +1,9 @@
 # Omoikane
 
 A desktop viewer for forensic timelines. Open a CSV exported by
-[MFTECmd](https://github.com/EricZimmerman/MFTECmd), then filter, sort and group
+[MFTECmd](https://github.com/EricZimmerman/MFTECmd),
+[EvtxECmd](https://github.com/EricZimmerman/evtx) or
+[PECmd](https://github.com/EricZimmerman/PECmd), then filter, sort and group
 it by any column to find what matters, and export the result.
 
 Omoikane is inspired by Eric Zimmerman's Timeline Explorer and aims to go further,
@@ -73,8 +75,11 @@ the export. The file being analyzed cannot be overwritten.
 | File | Support |
 | --- | --- |
 | MFTECmd `$MFT` CSV | Recognized from its headers. Date ranges are offered on timestamp columns. |
+| MFTECmd `$J` CSV | Recognized from its headers. Date ranges are offered on `UpdateTimestamp`. |
+| EvtxECmd CSV | Recognized from its headers. Date ranges are offered on `TimeCreated`. |
+| PECmd CSV and its `_Timeline` CSV | Recognized from their headers. Date ranges are offered on timestamp columns. |
 | Super timeline of [RSTimeline](https://github.com/syscall80h/RSTimeline) or Plaso (`psort -o dynamic`) | Recognized from its headers. Rows are colored by type of artifact. Date ranges are offered on `datetime`. |
-| Any other comma-separated UTF-8 CSV | Every column is treated as text, so groups are listed alphabetically. Date ranges work on values like `2019-04-08 04:47:06.709570` or `2019-04-08T04:47:06.709570+00:00`, and ignore the offset from UTC. |
+| Any other UTF-8 CSV, separated by commas, semicolons, tabs or `\|` | Every column is treated as text, so groups are listed alphabetically. Date ranges work on values like `2019-04-08 04:47:06.709570` or `2019-04-08T04:47:06.709570+00:00`, and ignore the offset from UTC. |
 
 ### Colors of a super timeline
 

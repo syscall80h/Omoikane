@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from enum import Enum
 
 import polars as pl
@@ -10,6 +11,10 @@ import polars as pl
 
 class ToolType(str, Enum):
     MFTECMD = "mftecmd"
+    MFTECMD_J = "mftecmd_j"
+    EVTXECMD = "evtxecmd"
+    PECMD = "pecmd"
+    PECMD_TIMELINE = "pecmd_timeline"
     PLASO = "plaso"
     UNKNOWN = "unknown"
 
@@ -114,27 +119,82 @@ MFTECMD_DTYPES: dict[str, pl.DataType] = {
 }
 
 
+# The signatures below only name columns that identify a format; the other
+# columns vary more between versions.
+
+# MFTECmd $J CSV (MFTECmd/JEntryOut.cs).
+_J_SIGNATURE_COLUMNS: frozenset[str] = frozenset(
+    {"EntryNumber", "UpdateSequenceNumber", "UpdateTimestamp", "UpdateReasons"}
+)
+_J_DTYPES: dict[str, pl.DataType] = {
+    "EntryNumber": pl.UInt64,
+    "SequenceNumber": pl.UInt32,
+    "ParentEntryNumber": pl.UInt64,
+    "ParentSequenceNumber": pl.UInt32,
+    "UpdateSequenceNumber": pl.UInt64,
+    "OffsetToData": pl.Int64,
+}
+
+# EvtxECmd CSV (EvtxECmd/EventRecordCsvWriter.cs in EricZimmerman/evtx).
+_EVTXECMD_SIGNATURE_COLUMNS: frozenset[str] = frozenset(
+    {"RecordNumber", "EventRecordId", "TimeCreated", "EventId", "Provider", "Channel", "PayloadData1"}
+)
+# EventRecordId is left as text: EvtxECmd does not type it as a number.
+_EVTXECMD_DTYPES: dict[str, pl.DataType] = {
+    "RecordNumber": pl.Int64,
+    "EventId": pl.Int64,
+    "ProcessId": pl.Int64,
+    "ThreadId": pl.Int64,
+    "ChunkNumber": pl.Int64,
+    "ExtraDataOffset": pl.Int64,
+}
+
+# PECmd main and timeline CSVs (CsvOut and CsvOutTl in PECmd/Program.cs).
+_PECMD_SIGNATURE_COLUMNS: frozenset[str] = frozenset(
+    {"SourceFilename", "ExecutableName", "RunCount", "LastRun", "PreviousRun0"}
+)
+_PECMD_DTYPES: dict[str, pl.DataType] = {"Size": pl.Int64, "RunCount": pl.Int64}
+_PECMD_DATE_COLUMNS: frozenset[str] = frozenset(
+    {"SourceCreated", "SourceModified", "SourceAccessed", "LastRun", "Volume0Created", "Volume1Created"}
+    | {f"PreviousRun{i}" for i in range(7)}
+)
+_PECMD_TIMELINE_SIGNATURE_COLUMNS: frozenset[str] = frozenset({"RunTime", "ExecutableName"})
+
+
+@dataclass(frozen=True)
+class _Schema:
+    signature: frozenset[str]
+    date_columns: frozenset[str]
+    dtypes: dict[str, pl.DataType] = field(default_factory=dict)
+
+
+# In order of detection.
+_SCHEMAS: dict[ToolType, _Schema] = {
+    ToolType.MFTECMD: _Schema(_MFTECMD_SIGNATURE_COLUMNS, MFTECMD_DATE_COLUMNS, MFTECMD_DTYPES),
+    ToolType.MFTECMD_J: _Schema(_J_SIGNATURE_COLUMNS, frozenset({"UpdateTimestamp"}), _J_DTYPES),
+    ToolType.EVTXECMD: _Schema(_EVTXECMD_SIGNATURE_COLUMNS, frozenset({"TimeCreated"}), _EVTXECMD_DTYPES),
+    ToolType.PECMD: _Schema(_PECMD_SIGNATURE_COLUMNS, _PECMD_DATE_COLUMNS, _PECMD_DTYPES),
+    ToolType.PECMD_TIMELINE: _Schema(_PECMD_TIMELINE_SIGNATURE_COLUMNS, frozenset({"RunTime"})),
+    ToolType.PLASO: _Schema(_PLASO_SIGNATURE_COLUMNS, frozenset({"datetime"})),
+}
+
+
 def detect_schema(headers: Iterable[str]) -> ToolType:
     """Identify the format of the tool that produced a CSV from its header row."""
     header_set = set(headers)
-    if _MFTECMD_SIGNATURE_COLUMNS.issubset(header_set):
-        return ToolType.MFTECMD
-    if _PLASO_SIGNATURE_COLUMNS.issubset(header_set):
-        return ToolType.PLASO
+    for tool_type, schema in _SCHEMAS.items():
+        if schema.signature <= header_set:
+            return tool_type
     return ToolType.UNKNOWN
 
 
 def get_dtype_overrides(tool_type: ToolType) -> dict[str, pl.DataType]:
     """Return the polars dtype overrides to apply for a given tool type."""
-    if tool_type is ToolType.MFTECMD:
-        return dict(MFTECMD_DTYPES)
-    return {}
+    schema = _SCHEMAS.get(tool_type)
+    return dict(schema.dtypes) if schema else {}
 
 
 def get_date_columns(tool_type: ToolType) -> frozenset[str]:
     """Return the columns eligible for date-range filtering for a given tool type."""
-    if tool_type is ToolType.MFTECMD:
-        return MFTECMD_DATE_COLUMNS
-    if tool_type is ToolType.PLASO:
-        return frozenset({"datetime"})
-    return frozenset()
+    schema = _SCHEMAS.get(tool_type)
+    return schema.date_columns if schema else frozenset()
