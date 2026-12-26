@@ -14,6 +14,22 @@ Python with [Qt](https://doc.qt.io/qtforpython-6/) for the interface and
 
 ## Getting started
 
+### Download
+
+Get the archive for your system from the
+[releases page](https://github.com/syscall80h/Omoikane/releases) and extract it.
+Python is not needed.
+
+| System | Archive | Start |
+| --- | --- | --- |
+| Windows, 64-bit | `omoikane-windows-x86_64.zip` | `omoikane\omoikane.exe` |
+| Linux, 64-bit, with glibc 2.35 or later (Ubuntu 22.04, Debian 12) | `omoikane-linux-x86_64.tar.gz` | `omoikane/omoikane` |
+
+Keep the files of the folder together: the application needs them. It is not signed,
+so Windows may ask for a confirmation the first time.
+
+### Run from source
+
 You need Python 3.11 or later and [uv](https://docs.astral.sh/uv/).
 
 ```sh
@@ -22,7 +38,9 @@ cd Omoikane
 uv run omoikane
 ```
 
-Then open a file with **File → Open CSV...** (`Ctrl+O`). To try it without a real
+### Open a file
+
+Open a file with **File → Open CSV...** (`Ctrl+O`). To try it without a real
 case, use `testdata/sample_mftecmd.csv`, which contains 300 synthetic rows.
 
 On a minimal Linux install, Qt may fail to start with an error about
@@ -147,6 +165,20 @@ uv run pytest
 ```
 
 The tests do not need a display.
+
+GitHub Actions tests and builds the Windows and Linux applications on every push
+(`.github/workflows/build.yml`). To publish a release, push a tag:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+To build the application for the system you are on, in `dist/omoikane`:
+
+```sh
+uv run pyinstaller --noconfirm --windowed --name omoikane --collect-data omoikane --specpath build src/omoikane/main.py
+```
 
 | Path | Contents |
 | --- | --- |
