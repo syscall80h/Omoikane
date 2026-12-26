@@ -42,6 +42,7 @@ jobs:
         run: uv run --locked pyinstaller --noconfirm --windowed --name omoikane --collect-data omoikane --specpath build src/omoikane/main.py
 
       - name: Add the licenses
+        shell: bash  # PowerShell's cp only takes one source
         run: cp -r LICENSE licenses dist/omoikane/
 
       - name: Check that the application starts
