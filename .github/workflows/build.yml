@@ -1,0 +1,83 @@
+# Tests and builds the Windows and Linux applications on every push.
+# Pushing a tag such as v0.2.0 also publishes them as a GitHub release.
+name: Build
+
+on: push
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest one available: the application needs at least the glibc it was built with.
+          - os: ubuntu-22.04
+            archive: omoikane-linux-x86_64.tar.gz
+          - os: windows-latest
+            archive: omoikane-windows-x86_64.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      # Copied into the application, so that users don't have to install them.
+      - name: Install the libraries Qt needs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libegl1 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-util1 libxcb-xkb1 libxkbcommon-x11-0
+
+      - name: Test
+        run: uv run --locked pytest
+
+      - name: Build
+        run: uv run --locked pyinstaller --noconfirm --windowed --name omoikane --collect-data omoikane --specpath build src/omoikane/main.py
+
+      - name: Check that the application starts
+        if: runner.os == 'Linux'
+        run: |
+          status=0
+          timeout 10 xvfb-run -a dist/omoikane/omoikane || status=$?
+          test $status -eq 124  # still running when stopped
+      - name: Check that the application starts
+        if: runner.os == 'Windows'
+        run: |
+          $app = Start-Process dist/omoikane/omoikane.exe -PassThru
+          Start-Sleep 10
+          $app.Refresh()
+          $title = $app.MainWindowTitle
+          Stop-Process $app
+          # An application that fails to start shows an error window instead.
+          if ($title -notlike 'Omoikane*') { throw "Unexpected window: '$title'" }
+
+      - name: Archive
+        if: runner.os == 'Linux'
+        run: tar -czf ${{ matrix.archive }} -C dist omoikane
+      - name: Archive
+        if: runner.os == 'Windows'
+        run: Compress-Archive dist/omoikane ${{ matrix.archive }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.archive }}
+          path: ${{ matrix.archive }}
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" omoikane-* --repo "$GITHUB_REPOSITORY" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
