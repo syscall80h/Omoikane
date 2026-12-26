@@ -189,5 +189,7 @@ To support another tool's CSV, add it to `src/omoikane/core/schema_mapping.py`
 ## License
 
 Omoikane is under the [Apache License 2.0](LICENSE). The applications also contain
-[Qt](https://doc.qt.io/qtforpython-6/licenses.html), under the LGPL version 3, and
-[Polars](https://github.com/pola-rs/polars/blob/main/LICENSE), under the MIT license.
+[Qt for Python](https://doc.qt.io/qtforpython-6/licenses.html), under the LGPL version 3,
+[Polars](https://github.com/pola-rs/polars), under the MIT license, and
+[Python](https://www.python.org), under the PSF license. Their texts are in
+[`licenses`](licenses).

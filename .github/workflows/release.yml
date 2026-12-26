@@ -41,8 +41,8 @@ jobs:
       - name: Build
         run: uv run --locked pyinstaller --noconfirm --windowed --name omoikane --collect-data omoikane --specpath build src/omoikane/main.py
 
-      - name: Add the license
-        run: cp LICENSE dist/omoikane/
+      - name: Add the licenses
+        run: cp -r LICENSE licenses dist/omoikane/
 
       - name: Check that the application starts
         if: runner.os == 'Linux'
